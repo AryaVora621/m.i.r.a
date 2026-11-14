@@ -17,6 +17,13 @@
 | agc.mic | floor_rate_speech | float | 0.0005 | 0..0.1 | rate | live | deny |  |  | literal |
 | agc.mic | floor_rate_low | float | 0.2 | 0..1 | rate | live | deny |  |  | literal |
 | agc.mic | floor_rate_mid | float | 0.05 | 0..1 | rate | live | deny |  |  | literal |
+| brain.fast | url | url | http://100.77.98.89:8771 |  |  | live | deny |  |  | literal |
+| brain.fast | token_file | path | /home/mira/.config/mira/brain.token |  |  | live | deny |  |  | literal |
+| brain.fast | connect_timeout_s | float | 1.5 | 0.2..10 | s | live | deny |  |  | literal |
+| brain.fast | first_wait_s | float | 6 | 1..30 | s | live | deny |  |  | literal |
+| brain.fast | deadline_s | float | 20 | 5..120 | s | live | deny |  |  | literal |
+| brain.fast | fail_reply | str | I lost my train of thought. | 1..200 chars | chars | live | deny |  |  | literal |
+| brain.fast | conversation_ttl | float | 180 | 30..1800 | s | live | deny |  |  | literal |
 | brain.hermes | url | url | http://127.0.0.1:8642 |  |  | live | deny | MIRA_HERMES_URL | --hermes-url |  |
 | brain.hermes | key_file | path | (secret path) |  |  | live | deny | MIRA_HERMES_KEY_FILE | --hermes-key-file |  |
 | brain.hermes | session_ttl | float | 180 | 30..1800 | s | live | 60..600 step 60 |  | --session-ttl |  |

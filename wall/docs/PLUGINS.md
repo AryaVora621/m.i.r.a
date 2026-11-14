@@ -28,6 +28,22 @@ Software gain stage on the mic chunks.
 | floor_rate_low | float | 0.2 | 0..1 | rate | live | deny | Noise floor tracking rate when the chunk is below the floor. |
 | floor_rate_mid | float | 0.05 | 0..1 | rate | live | deny | Noise floor tracking rate for any other chunk. |
 
+### brain.fast
+
+Answers first from mira-brain on the mini; Hermes takes over when it cannot.
+
+- version 1; provides: brain-fast; needs: brain; optional; off by default; toggle live
+
+| key | type | default | bounds | unit | applies | agent | description |
+|---|---|---|---|---|---|---|---|
+| url | url | http://100.77.98.89:8771 |  |  | live | deny | mira-brain address; this machine or a Tailscale address only. |
+| token_file | path | /home/mira/.config/mira/brain.token |  |  | live | deny | Bearer token file, read per turn. |
+| connect_timeout_s | float | 1.5 | 0.2..10 | s | live | deny | Seconds to connect and to receive the brain's first event before Hermes takes the turn. |
+| first_wait_s | float | 6 | 1..30 | s | live | deny | Seconds to wait for the first words before Hermes takes the turn. |
+| deadline_s | float | 20 | 5..120 | s | live | deny | Longest one fast answer may take in all once she is speaking; past it she stops waiting. |
+| fail_reply | str | I lost my train of thought. | 1..200 chars | chars | live | deny | Spoken after the brain fails mid answer. |
+| conversation_ttl | float | 180 | 30..1800 | s | live | deny | Idle time before the brain starts a fresh conversation. |
+
 ### brain.hermes
 
 Hermes through Agent OS's session API.

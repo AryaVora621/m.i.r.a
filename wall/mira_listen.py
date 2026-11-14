@@ -106,6 +106,8 @@ class TurnBrain:
 
     def ask(self, text, session_ttl, now, cancel=None, on_text=None):
         core, brain = self._core, self._brain()
+        # brain.fast (when enabled) tries mira-brain first and hands the turn to `brain` itself when it cannot answer.
+        asker = core.service("brain-fast", None) or brain
         if core.cfg("persona.file").reread == "turn":
             persona = core.service("persona", None)
             if persona is not None:
@@ -115,7 +117,7 @@ class TurnBrain:
             kw = {} if cancel is None else {"cancel": cancel}
             if on_text is not None:
                 kw["on_text"] = on_text
-            return brain.ask(text, session_ttl, now, **kw)
+            return asker.ask(text, session_ttl, now, **kw)
         finally:
             core.turn_end()
 
