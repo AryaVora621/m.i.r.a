@@ -116,6 +116,18 @@ def test_speed_and_peak_only_when_set_and_render_keeps_no_state(token):
         srv.stop()
 
 
+def test_tts_voice_returns_the_voice_and_keeps_no_state(token):
+    srv = _server(voice_header="amy#0")
+    try:
+        s = sl.Speech(srv.url, str(token), voice="bella")
+        s.reply_voice = "kept"
+        assert s.tts_voice("hello") == (WAV, "amy#0")
+        assert s.reply_voice == "kept"
+        assert json.loads(srv.calls[0]["body"]) == {"text": "hello", "voice": "bella"}   # the link's own voice is sent
+    finally:
+        srv.stop()
+
+
 def test_token_is_read_on_every_call(token):
     srv = _server()
     try:

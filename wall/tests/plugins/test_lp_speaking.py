@@ -195,6 +195,9 @@ class FakeLis:
     def update(self, state, heard="", reply="", fast=False):
         self.log.append((self.now(), "post", state, reply))
 
+    def set_level(self, level):
+        pass
+
     def _say_file(self, path, wav_bytes, text=None, turn=None):
         self.log.append((self.now(), "play", text))
         time.sleep(self.play_s)
@@ -418,3 +421,231 @@ def test_first_serial_off_restores_the_timed_first_boundary():
     s.wait()
     play_at = {e[2]: e[0] for e in lis.log if e[1] == "play"}
     assert 0.45 <= play_at["Two."] - play_at["One."] <= 0.7    # one clip length plus the margin, not after the player's end (0.6)
+
+
+# -- one player opened during synthesis, the clips written into it (stream_play) -----------------------------------------
+
+class FakeStream:
+    """Stands in for playback_miraaudio.PcmStream: records when it was opened, what it was handed and when it was finished."""
+
+    def __init__(self, lis, rate=16000, dies_after=None, lost_on_finish=()):
+        self.lis, self.rate = lis, rate
+        self.opened = time.monotonic()
+        self.chunks = 0
+        self.dies_after = dies_after
+        self.lost = list(lost_on_finish)
+        self.finished = None
+
+    def alive(self):
+        return self.dies_after is None or self.chunks < self.dies_after
+
+    def pcm_of(self, wav_bytes):
+        import wave as _w
+        with _w.open(io.BytesIO(wav_bytes), "rb") as w:
+            return w.readframes(w.getnframes()) if w.getframerate() == self.rate else None
+
+    def play(self, text, wav_bytes, pcm, set_level, captions=None, on_caption=None):
+        self.chunks += 1
+        self.lis.log.append((self.lis.now(), "stream", text, bool(captions)))
+
+    def finish(self, live=lambda: True, set_level=None):
+        self.finished = (self.lis.now(), live())
+        self.lis.log.append((self.lis.now(), "finish", None))
+        return list(self.lost)
+
+
+class StreamLis(FakeLis):
+    def __init__(self, stream_kw=None, duck_wait_s=0.3, stream_play=True, **kw):
+        super().__init__(**kw)
+        self.stream_kw = stream_kw or {}
+        self.stream = None
+        lis = self
+
+        class PB:
+            pass
+
+        pb = PB()
+        pb.stream_play, pb.duck_wait_s = stream_play, duck_wait_s
+        pb.open_stream = lambda: lis._open()
+        self.playback = pb
+        self.opens = 0
+
+    def _open(self):
+        self.opens += 1
+        self.log.append((self.now(), "open", None))
+        self.stream = FakeStream(self, **self.stream_kw)
+        return self.stream
+
+
+def test_the_player_is_opened_before_the_first_clip_is_ready_and_clips_go_into_it():
+    lis, t = StreamLis(synth_s=0.2), FakeTurn()
+    s = _speaker(lis, t, gapless=True)
+    s.feed("First one.")
+    s.feed("Second one.")
+    s.end()
+    s.wait()
+    kinds = [(e[1], e[2]) for e in lis.log]
+    assert kinds.index(("open", None)) < kinds.index(("tts", "First one."))   # opened while the first clip was being made
+    assert [e[2] for e in lis.log if e[1] == "stream"] == ["First one.", "Second one."]
+    assert not [e for e in lis.log if e[1] == "play"]                          # no per-clip player was launched
+    assert lis.stream.finished is not None and lis.stream.finished[1] is True
+    assert s.spoken == ["First one.", "Second one."] and ("audio", "unduck") in kinds
+    assert lis.log.index(next(e for e in lis.log if e[1] == "finish")) < lis.log.index(next(e for e in lis.log if e[2] == "unduck"))
+
+
+def test_streamed_chunks_carry_captions_only_when_caption_sync_is_on():
+    lis, t = StreamLis(), FakeTurn()
+    s = _speaker(lis, t, caption_sync=True)
+    s.feed("Printers are up on the wall.")
+    s.end()
+    s.wait()
+    assert [e[3] for e in lis.log if e[1] == "stream"] == [True]
+    lis2, t2 = StreamLis(), FakeTurn()
+    s2 = _speaker(lis2, t2, caption_sync=False, full_text="Printers are up on the wall.")
+    s2.feed("Printers are up on the wall.")
+    s2.end()
+    s2.wait()
+    assert [e[3] for e in lis2.log if e[1] == "stream"] == [False]
+
+
+def test_stream_off_or_unsupported_plays_clip_by_clip_as_before():
+    lis, t = StreamLis(stream_play=False), FakeTurn()
+    s = _speaker(lis, t, gapless=False)
+    s.feed("One.")
+    s.end()
+    s.wait()
+    assert lis.opens == 0 and [e[2] for e in lis.log if e[1] == "play"] == ["One."]
+    # a stand-in playback that is not a real one never switches streaming on by accident
+    lis2, t2 = FakeLis(), FakeTurn()
+    lis2.playback = type("Mock", (), {"__getattr__": lambda self, n: object()})()
+    s2 = _speaker(lis2, t2)
+    assert s2.stream is False and s2.duck_wait_s == 5.0
+
+
+def test_the_first_sound_waits_for_the_duck_only_up_to_duck_wait_and_unduck_waits_for_the_duck():
+    lis, t = StreamLis(synth_s=0.02, duck_wait_s=0.05), FakeTurn()
+    lis_audio = lis._audio
+
+    def slow_duck(*cmd):
+        if cmd[0] == "duck":
+            lis.log.append((lis.now(), "audio", "duck"))
+            time.sleep(0.5)
+            lis.log.append((lis.now(), "audio", "duck-done"))
+        else:
+            lis_audio(*cmd)
+
+    lis._audio = slow_duck
+    s = _speaker(lis, t)
+    s.feed("Done.")
+    s.end()
+    s.wait()
+    first = next(e for e in lis.log if e[1] == "stream")[0]
+    done = next(e for e in lis.log if e[2] == "duck-done")[0]
+    unduck = next(e for e in lis.log if e[2] == "unduck")[0]
+    assert first < 0.3 and done >= 0.5 and unduck >= done      # sound did not wait for the whole duck; the unduck did
+
+
+def test_a_clip_at_another_rate_finishes_the_stream_and_plays_the_rest_clip_by_clip():
+    lis, t = StreamLis(stream_kw={"rate": 24000}), FakeTurn()   # the stream wants 24 kHz, the clips are 16 kHz
+    s = _speaker(lis, t, gapless=False)
+    s.feed("One.")
+    s.feed("Two.")
+    s.end()
+    s.wait()
+    assert [e[2] for e in lis.log if e[1] == "play"] == ["One.", "Two."]
+    assert lis.stream.finished is not None and not [e for e in lis.log if e[1] == "stream"]
+
+
+def test_what_a_dead_player_never_played_is_said_clip_by_clip_in_order():
+    lis, t = StreamLis(stream_kw={"dies_after": 1, "lost_on_finish": [("One.", wav(0.1))]}), FakeTurn()
+    s = _speaker(lis, t, gapless=False)
+    for c in ("One.", "Two.", "Three."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    order = [(e[1], e[2]) for e in lis.log if e[1] in ("stream", "play")]
+    assert order == [("stream", "One."), ("play", "One."), ("play", "Two."), ("play", "Three.")]
+    assert s.spoken == ["One.", "Two.", "Three."]
+
+
+def test_a_cancelled_turn_ends_the_stream_and_speaks_nothing_more():
+    lis, t = StreamLis(synth_s=0.05), FakeTurn()
+    s = _speaker(lis, t)
+    s.feed("One.")
+    time.sleep(0.2)
+    t.cancel.set()
+    s.feed("Two.")
+    s.end()
+    s.wait()
+    assert lis.stream.finished is not None and lis.stream.finished[1] is False
+    assert [e[2] for e in lis.log if e[1] == "stream"] == ["One."]
+
+
+def test_no_audio_at_all_still_raises_offline_and_closes_the_stream():
+    lis, t = StreamLis(fail_at=1), FakeTurn()
+    s = _speaker(lis, t)
+    s.feed("Hello.")
+    s.end()
+    with pytest.raises(SpeechOffline):
+        s.wait()
+    assert lis.stream.finished is not None and ("audio", "unduck") in [(e[1], e[2]) for e in lis.log]
+
+
+def test_the_first_audio_journal_line_and_stream_lead_are_logged(capsys):
+    lis, t = StreamLis(synth_s=0.1), FakeTurn()
+    s = _speaker(lis, t)
+    s.feed("Hello there.")
+    s.end()
+    s.wait()
+    out = capsys.readouterr()
+    text = out.err + out.out
+    assert re.search(r"first_audio \d+ ms after the text", text) and re.search(r"stream ready \d+ ms before the first clip", text)
+
+
+# -- the hard cut of a first chunk with no clause break ------------------------------------------------------------------
+
+LONG = "Each game, your rating moves toward what the result should have been based on the rating gap. Beating a stronger player gains more points."
+
+
+def test_hard_cut_is_off_by_default_and_the_whole_first_sentence_is_spoken():
+    head, rest = sp.cut_first(LONG, 60)
+    assert head.endswith("the rating gap.") and rest.startswith("Beating")
+
+
+def test_hard_cut_takes_whole_words_up_to_the_limit_when_there_is_no_clause_to_cut_at():
+    head, rest = sp.cut_first(LONG, 60, hard_cut=45)
+    assert head == "Each game, your rating moves toward what the" and len(head) <= 45
+    assert (head + " " + rest) == LONG
+
+
+def test_a_clause_break_still_wins_over_the_hard_cut():
+    text = "The forecast for the rest of the day is cloudy with a few light showers, and then it clears up tonight. Enjoy."
+    head, _ = sp.cut_first(text, 90, hard_cut=45)
+    assert head.endswith("showers,")
+
+
+def test_hard_cut_leaves_short_sentences_alone():
+    assert sp.cut_first("Printers are up on the wall now.", 20, hard_cut=45)[0] == "Printers are up on the wall now."
+    assert sp.split_for_speech(LONG, 280, 3, 60, 45)[0] == "Each game, your rating moves toward what the"
+
+
+def test_stream_splitter_hard_cuts_the_first_chunk_while_the_answer_is_arriving():
+    s = sp.StreamSplitter(first_chars=60, hard_cut=45)
+    out = s.feed("Each game, your rating moves toward")
+    assert out == []                                  # not past the limit yet
+    out += s.feed(" what the result should have been based")
+    assert out == ["Each game, your rating moves toward what the"]
+    out += s.feed(" on the rating gap. Beating a stronger player gains more points.")
+    assert out[1] == "result should have been based on the rating gap."
+    assert " ".join(out + s.finish(None)).replace("  ", " ") == LONG.replace("been based", "been based")
+
+
+def test_stream_splitter_without_hard_cut_waits_for_the_sentence():
+    s = sp.StreamSplitter(first_chars=60)
+    assert s.feed("Each game, your rating moves toward what the result should have been based") == []
+
+
+def test_a_sentence_with_its_first_comma_past_the_limit_is_cut_at_that_comma_not_spoken_whole():
+    text = "Each game, your rating moves toward what the result should have been, based on the rating gap. Beating a stronger player gains more points."
+    head, rest = sp.cut_first(text, 60)
+    assert head == "Each game, your rating moves toward what the result should have been," and rest.startswith("based on")

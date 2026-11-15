@@ -149,6 +149,11 @@
 | playback.miraaudio | chunk_prestart_s | float | 0 | -0.3..0.3 | s | live | deny |  |  | literal |
 | playback.miraaudio | chunk_margin_s | float | 0.1 | 0..0.5 | s | live | deny |  |  | literal |
 | playback.miraaudio | chunk_first_serial | bool | true |  |  | live | deny |  |  | literal |
+| playback.miraaudio | stream_play | bool | true |  |  | live | deny |  |  | literal |
+| playback.miraaudio | stream_rate | int | 24000 | 8000..96000 | Hz | live | deny |  |  | literal |
+| playback.miraaudio | stream_lag_s | float | 0.1 | 0..1 | s | live | deny |  |  | literal |
+| playback.miraaudio | duck_wait_s | float | 0.15 | 0..5 | s | live | deny |  |  | literal |
+| playback.miraaudio | stream_drain_s | float | 4 | 0.5..30 | s | live | deny |  |  | literal |
 | playback.miraaudio | night_window | time_window |  |  |  | live | deny |  |  | literal |
 | playback.miraaudio | night_gain | float | 0.5 | 0.1..1 | share | live | deny |  |  | literal |
 | reporter.agentos | url | url | http://127.0.0.1:3456/api/hooks/voice |  |  | live | deny | MIRA_VOICE_URL | --voice-url |  |
@@ -174,7 +179,12 @@
 | tts.remote | chunk_limit | int | 280 | 80..600 | chars | live | deny |  |  | literal |
 | tts.remote | max_chunks | int | 3 | 1..10 | chunks | live | deny |  |  | literal |
 | tts.remote | pin_voice | bool | true |  |  | live | deny |  |  | literal |
-| tts.remote | first_chunk_chars | int | 90 | 0..300 | chars | live | deny |  |  | literal |
+| tts.remote | first_chunk_chars | int | 60 | 0..300 | chars | live | deny |  |  | literal |
+| tts.remote | first_chunk_hard_cut | int | 0 | 0..120 | chars | live | deny |  |  | literal |
+| tts.remote | cache_items | int | 48 | 0..500 | lines | live | deny |  |  | literal |
+| tts.remote | cache_ttl_s | float | 900 | 30..86400 | s | live | deny |  |  | literal |
+| tts.remote | cache_max_chars | int | 90 | 10..280 | chars | live | deny |  |  | literal |
+| tts.remote | warm_lines | list[str] | ["Playing.", "Paused.", "Next song.", "Done.", "Cleared.", "Sending.", "Not sent.", "I could not send that.", "I could not do that.", "It is on the screen.", "Printers are up.", "School is up.", "Week is up.", "Homelab is up.", "Brief is up.", "Recap is up.", "Exams are up.", "Board is up."] | 0..60 items | lines | live | deny |  |  | literal |
 | vad.silero | model | path | ${HERE}/models/silero_vad.onnx |  |  | restart | deny | MIRA_VAD_MODEL | --vad-model |  |
 | vad.silero | threshold | float | 0.5 | 0.1..0.9 | prob | live | deny |  | --vad-threshold |  |
 | vad.silero | end_silence | float | 0.7 | 0.2..3 | s | live | 0.5..1.2 step 0.1 |  | --end-silence |  |

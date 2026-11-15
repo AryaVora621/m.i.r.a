@@ -52,6 +52,11 @@ class Speech:
         """A sample for a preview: the same request, but it never touches reply_voice."""
         return self._tts_request(text, voice, speed, peak)[0]
 
+    def tts_voice(self, text, voice="", speed=0.0, peak=0.0):
+        """(wav, voice id the server used) without touching reply_voice: the cache warmer's request, which must never
+        change the voice a reply in flight is pinned to."""
+        return self._tts_request(text, voice or self.voice, speed, peak)
+
     def _tts_request(self, text, voice, speed, peak):
         payload = {"text": text}
         if voice:

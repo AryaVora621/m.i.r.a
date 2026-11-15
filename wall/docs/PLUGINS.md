@@ -294,6 +294,11 @@ Plays replies through mira-audio, ducking the music, quieter inside the night wi
 | chunk_prestart_s | float | 0 | -0.3..0.3 | s | live | deny | Launch the next chunk's player this much earlier (a gap is negative), on top of gapless_chunks; both players start up alike, so 0 is meant to be seamless. |
 | chunk_margin_s | float | 0.1 | 0..0.5 | s | live | deny | Safety margin on each timed hand-off to the next chunk's player; she adds more after a measured overlap. |
 | chunk_first_serial | bool | true |  |  | live | deny | Start the second chunk's player only once the first has ended: the first wakes the speaker and starts late. |
+| stream_play | bool | true |  |  | live | deny | Open the reply's player during synthesis and write clips into it: no player start before the sound, no gaps. Needs mira-audio say-stream. |
+| stream_rate | int | 24000 | 8000..96000 | Hz | live | deny | Sample rate the reply's player is opened with, the voice server's (Kokoro 24000); clips at another rate play one by one. |
+| stream_lag_s | float | 0.1 | 0..1 | s | live | deny | Delay from a clip written into an idle player to its sound (the player's own buffer); the ring level and captions are timed from it. |
+| duck_wait_s | float | 0.15 | 0..5 | s | live | deny | The longest the first sound waits for the music to finish ducking; the duck starts with the synthesis. 5 is the old wait. |
+| stream_drain_s | float | 4 | 0.5..30 | s | live | deny | Seconds beyond a reply's end the player may take to drain before it is ended. |
 | night_window | time_window |  |  |  | live | deny | Local time window (HH:MM-HH:MM) in which she plays more quietly; empty is off. |
 | night_gain | float | 0.5 | 0.1..1 | share | live | deny | How loud she is inside the night window, as a share of normal. |
 
@@ -372,7 +377,12 @@ Text-to-speech through the speech server, with chunking and a pinned voice per r
 | chunk_limit | int | 280 | 80..600 | chars | live | deny | Longest spoken chunk. |
 | max_chunks | int | 3 | 1..10 | chunks | live | deny | Chunks spoken per reply; the rest is dropped. |
 | pin_voice | bool | true |  |  | live | deny | Later chunks of one reply use the voice id the first chunk got. |
-| first_chunk_chars | int | 90 | 0..300 | chars | live | deny | The first spoken chunk is one sentence, or its first clause when longer than this, so the voice starts sooner; 0 packs it like the rest. |
+| first_chunk_chars | int | 60 | 0..300 | chars | live | deny | The first spoken chunk is one sentence, or its first clause when longer than this, so the voice starts sooner; 0 packs it like the rest. |
+| first_chunk_hard_cut | int | 0 | 0..120 | chars | live | deny | With no comma to cut the first sentence at, speak its first words up to this many characters first (about 40 characters synthesise in half a second); 0 is off. |
+| cache_items | int | 48 | 0..500 | lines | live | deny | Short spoken lines kept so a line said before needs no synthesis; 0 turns the cache off. |
+| cache_ttl_s | float | 900 | 30..86400 | s | live | deny | Seconds a cached line is used before it is made again (the server's voice may have changed). |
+| cache_max_chars | int | 90 | 10..280 | chars | live | deny | Only lines up to this long are cached. |
+| warm_lines | list[str] | ["Playing.", "Paused.", "Next song.", "Done.", "Cleared.", "Sending.", "Not sent.", "I could not send that.", "I could not do that.", "It is on the screen.", "Printers are up.", "School is up.", "Week is up.", "Homelab is up.", "Brief is up.", "Recap is up.", "Exams are up.", "Board is up."] | 0..60 items | lines | live | deny | Fixed lines made into the cache in the background after start and again before they expire; empty makes none. |
 
 ### vad.silero
 

@@ -5,8 +5,9 @@ Helper module, not a plugin (no SPEC). Three parts:
   splitter that turns Hermes's `assistant.delta` pieces into whole sentences while the answer is still arriving;
 - caption groups: the reply cut into three-word groups with the time each one is due inside one audio chunk, so the
   wall's caption can be posted on the playback clock instead of an estimate on the page;
-- Speaker: the pipeline (synthesis ahead of playback, the duck started with the first synthesis, the next chunk's
-  player launched just before the current one ends, never while it is still sounding: see ChunkTiming).
+- Speaker: the pipeline (synthesis ahead of playback, the duck started with the first synthesis, and either one
+  player opened during the first synthesis that the clips are written into (stream_play), or the next chunk's player
+  launched just before the current one ends, never while it is still sounding: see ChunkTiming).
 """
 
 import queue
@@ -40,9 +41,20 @@ def _clause_cut(text, upto, first=False):
     return best
 
 
-def cut_first(text, first_chars):
+HARD_CUT_MIN_CHARS = 20  # a hard cut never leaves a head shorter than this
+
+
+def _hard_cut(text, upto, lo=HARD_CUT_MIN_CHARS):
+    """Index of the space that ends the last whole word within the first `upto` characters (at least `lo`), else -1."""
+    i = text.rfind(" ", 0, upto + 1)
+    return i if i >= lo else -1
+
+
+def cut_first(text, first_chars, hard_cut=0):
     """(head, rest) for the first spoken chunk: the first sentence, or its first clause when the sentence is longer
-    than `first_chars`. (None, text) when the rule is off (first_chars 0) or the text is already short."""
+    than `first_chars` (the last clause that fits, else the earliest one there is), or, with `hard_cut` (characters) and no clause to cut at, the words that fit in that many
+    characters (the player joins the chunks without a pause, so the cost is only the voice's phrasing there).
+    (None, text) when the rule is off (first_chars 0) or the text is already short."""
     text = text.strip()
     if first_chars <= 0 or len(text) <= first_chars:
         return None, text
@@ -51,8 +63,17 @@ def cut_first(text, first_chars):
     if end <= first_chars:
         return text[:end].strip(), text[end:].strip()
     cut = _clause_cut(text, first_chars)
+    if cut <= 0:
+        # No clause within the limit: the earliest one in the sentence still beats the whole sentence (a stream takes it too).
+        cut = _clause_cut(text, end, first=True)
+        if cut >= end:
+            cut = -1
     if cut > 0:
         return text[:cut].strip(), text[cut:].strip()
+    if hard_cut > 0 and end > hard_cut:
+        i = _hard_cut(text, hard_cut)
+        if i > 0:
+            return text[:i].strip(), text[i:].strip()
     return text[:end].strip(), text[end:].strip()
 
 
@@ -75,10 +96,10 @@ def limit_sentences(text, n):
     return " ".join(split_sentences(text)[:n])
 
 
-def split_for_speech(text, limit=280, max_chunks=3, first_chars=0):
+def split_for_speech(text, limit=280, max_chunks=3, first_chars=0, hard_cut=0):
     """The spoken chunks of a whole reply: a short first chunk, then v1's sentence packing for the rest."""
     text = clean_for_speech(text)
-    head, rest = cut_first(text, first_chars)
+    head, rest = cut_first(text, first_chars, hard_cut)
     if head is None or max_chunks <= 1:
         return speech_chunks(text, limit, max_chunks)
     return [head] + speech_chunks(rest, limit, max_chunks - 1)
@@ -90,8 +111,9 @@ class StreamSplitter:
     it extends what the deltas spelled). The first chunk is cut early (see cut_first) so speech can start sooner.
     `max_sentences` caps how many chunks are produced (0 is no cap), `max_chars` the total spoken length."""
 
-    def __init__(self, first_chars=90, max_sentences=0, max_chars=840, chunk_limit=280):
+    def __init__(self, first_chars=90, max_sentences=0, max_chars=840, chunk_limit=280, hard_cut=0):
         self.first_chars, self.max_sentences, self.max_chars = first_chars, max_sentences, max_chars
+        self.hard_cut = hard_cut  # see cut_first: a first chunk of this many characters when no clause break comes first
         self.chunk_limit = chunk_limit  # one TTS request never carries more than this, however long the sentence
         self.raw = ""
         self.pos = 0       # raw[:pos] has been handed out
@@ -136,6 +158,9 @@ class StreamSplitter:
             elif self.count == 0 and self.first_chars > 0 and len(pending) > self.first_chars and \
                     _clause_cut(pending, len(pending), first=True) > 0:
                 self._take(self.pos + _clause_cut(pending, len(pending), first=True), out)
+            elif self.count == 0 and self.hard_cut > 0 and len(pending) > self.hard_cut and \
+                    _hard_cut(pending, self.hard_cut) > 0:
+                self._take(self.pos + _hard_cut(pending, self.hard_cut), out)
             elif len(pending) > self.chunk_limit and " " in pending[:self.chunk_limit]:
                 # A sentence with no end in sight: speak what fits instead of buffering it whole.
                 self._take(self.pos + (len(pending[:self.chunk_limit].rsplit(" ", 1)[0]) or self.chunk_limit), out)
@@ -289,8 +314,15 @@ class Speaker:
     first synthesis so it is done by the time the first audio is, not a serial step after it), and playback."""
 
     def __init__(self, lis, t, caption_sync=True, gapless=False, prestart_s=0.0, full_text=None, timing=None,
-                 first_serial=True):
+                 first_serial=True, stream=None, duck_wait_s=None):
         self.lis, self.t, self.caption_sync = lis, t, caption_sync
+        pb = getattr(lis, "playback", None)
+        # Streaming playback and the duck wait come from the playback service unless given. `is True` and a number check
+        # keep a stand-in playback (a mock) from switching them on by accident.
+        self.stream = (getattr(pb, "stream_play", False) is True and callable(getattr(pb, "open_stream", None))) \
+            if stream is None else bool(stream)
+        wait = getattr(pb, "duck_wait_s", 5.0) if duck_wait_s is None else duck_wait_s
+        self.duck_wait_s = float(wait) if isinstance(wait, (int, float)) and not isinstance(wait, bool) else 5.0
         self.gapless, self.prestart_s = gapless, prestart_s
         self.timing = timing if timing is not None else ChunkTiming()
         self.first_serial = first_serial  # the hand-off after the first clip waits for that player to really end
@@ -355,9 +387,35 @@ class Speaker:
         self.outq.put(None)
 
     # -- playback
+    def _open_stream(self):
+        """This reply's player, started now so that it is ready when the first clip is, or None (streaming off, or the
+        playback cannot start one)."""
+        if not self.stream:
+            return None
+        try:
+            return self.lis.playback.open_stream()
+        except Exception as e:  # a player that will not start is the old way of playing, never a lost reply
+            log(f"stream open failed: {type(e).__name__}")
+            return None
+
+    def _stream_chunk(self, stream, ch, wav, pcm):
+        """Hand one chunk to the stream with its level and caption events (what `_say_file` does for a clip)."""
+        lis, t = self.lis, self.t
+        captions = on_caption = None
+        if self.caption_sync:
+            heard = lis._heard
+
+            def on_caption(group):
+                if t.live:
+                    lis.rep.update("speaking", heard, group, fast=True)
+
+            captions = caption_schedule(ch, wav_seconds(wav))
+        stream.play(ch, wav, pcm, lis.rep.set_level, captions, on_caption)
+
     def _play_main(self):
         lis, t = self.lis, self.t
         players = []
+        stream = self._open_stream()
         try:
             while True:
                 item = lis._next_wav(self.outq, t)
@@ -366,7 +424,7 @@ class Speaker:
                 ch, wav = item
                 if not self.started:
                     if self._duck is not None:
-                        self._duck.join(timeout=5)
+                        self._duck.join(timeout=self.duck_wait_s)
                     if not t.live:
                         break
                     self.started = True
@@ -381,6 +439,21 @@ class Speaker:
                     lis.rep.update("speaking", lis._heard, ch, fast=True)  # a streamed answer has no whole text yet
                 if lis._guarded(ch):
                     t.guarded = True
+                if stream is not None:
+                    pcm = stream.pcm_of(wav) if stream.alive() else None
+                    if pcm is not None:
+                        if stream.chunks == 0:
+                            log(f"stream ready {int((time.monotonic() - stream.opened) * 1000)} ms before the first clip")
+                        self.spoken.append(ch)
+                        self._stream_chunk(stream, ch, wav, pcm)
+                        continue
+                    # A clip the player cannot take as it is (another rate) or a player that died: let it finish what it
+                    # has, say what it never played, and play the rest clip by clip.
+                    lost = self._finish_stream(stream)
+                    stream = None
+                    self._replay(lost)
+                    if not t.live:
+                        break
                 if len(players) >= 2:
                     # At most two players exist at once: the one two back has really ended before another is launched.
                     self._wait_ended(players[-2])
@@ -394,10 +467,29 @@ class Speaker:
                 players.append(p)
                 self._hand_off(players)
         finally:
+            if stream is not None:
+                self._replay(self._finish_stream(stream))
             for p in players:
                 p.thread.join(timeout=60)
             self._learn(players)
+            if self._duck is not None:
+                self._duck.join(timeout=5)  # the music must be down before it is raised again
             lis._unduck(t)
+
+    def _finish_stream(self, stream):
+        """Let the stream drain (or end it when the turn is over); the chunks it never played, or none."""
+        try:
+            return stream.finish(lambda: self.t.live, self.lis.rep.set_level)
+        except Exception as e:  # the unduck after this must always happen
+            log(f"stream finish failed: {type(e).__name__}")
+            return []
+
+    def _replay(self, lost):
+        """Say, one clip after the other, the chunks a dead player was handed and never played."""
+        for ch, wav in lost:
+            if not self.t.live:
+                return
+            self._play_one(ch, wav)
 
     def _wait_ended(self, p):
         while p.thread.is_alive() and self.t.live:

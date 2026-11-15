@@ -9,7 +9,9 @@ window empty nothing changes: no file is written and the bytes are exactly what 
 FIXED: the sub-commands duck, unduck and say FILE, and a blocking `say` while a thread feeds the reply level.
 """
 
+import io
 import os
+import queue
 import signal
 import tempfile
 import threading
@@ -27,6 +29,7 @@ from .speaking import ChunkTiming, wav_seconds
 LEGACY_CLASSES = ()
 
 KILL_WAIT_S = 0.5  # how long a terminated `say` gets to exit before its group is killed
+STREAM_EVENT_WAIT_MAX_S = 2.0  # the most a stream waits after its player has gone for the last captions to be posted
 
 
 def wav_envelope(wav_bytes, step=0.1, scale=8.0):
@@ -62,18 +65,173 @@ def scale_wav(wav_bytes, gain):
     return buf.getvalue()
 
 
+def wav_pcm(wav_bytes):
+    """(raw 16-bit PCM bytes, rate, channels) of a PCM WAV, or None for anything else."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+            if w.getsampwidth() != 2 or w.getcomptype() != "NONE":
+                return None
+            return w.readframes(w.getnframes()), w.getframerate(), w.getnchannels()
+    except (wave.Error, EOFError):
+        return None
+
+
+class PcmStream:
+    """One reply's player, started before the first clip is ready and fed raw PCM.
+
+    `mira-audio say-stream` replaces itself with pw-play reading stdin, so the cost of starting a player (the wrapper's
+    interpreter, the sink check, pw-play's own set-up, the Bluetooth sink waking: about half a second on the Pi) is paid
+    while the first chunk is still being synthesised instead of after it. Clips are written back to back, so the sound
+    carries on from one chunk into the next with no pause and no hand-off timing; closing stdin ends the player once the
+    audio has drained. A chunk is queued with play(); a writer thread does the blocking writes (the pipe holds about a
+    second and a half). Chunks the player did not take (it died) come back from finish() so they can still be spoken."""
+
+    def __init__(self, audio, proc, rate, channels):
+        self.audio, self.proc, self.rate, self.channels = audio, proc, rate, channels
+        self.opened = time.monotonic()
+        self.head_end = 0.0         # monotonic time the audio queued so far has finished sounding (the playhead)
+        self.events_end = 0.0       # when the last level or caption event of the queued clips is due
+        self.chunks = 0
+        self.written = 0            # chunks the player took completely
+        self.pending = []           # (text, wav) queued and not yet fully written: given back when the player dies
+        self.done = threading.Event()   # tells the level and caption threads to stop
+        self._q = queue.Queue()
+        self._lock = threading.Lock()
+        self._followers = []
+        self._dead = False
+        self._writer = threading.Thread(target=self._write_main, daemon=True, name="mira-pcm-writer")
+        self._writer.start()
+
+    def alive(self):
+        return not self._dead and self.proc.poll() is None
+
+    def pcm_of(self, wav):
+        """The PCM of `wav` when this stream can play it as it is (same rate and channels), else None."""
+        got = wav_pcm(wav)
+        if got is None or got[1] != self.rate or got[2] != self.channels:
+            return None
+        return got[0]
+
+    def _write_main(self):
+        try:
+            while True:
+                item = self._q.get()
+                if item is None:
+                    break
+                text, wav, pcm = item
+                self.proc.stdin.write(pcm)
+                self.proc.stdin.flush()
+                with self._lock:
+                    if self.pending:
+                        self.pending.pop(0)
+                    self.written += 1
+        except (OSError, ValueError):
+            self._dead = True
+        finally:
+            try:
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
+    def play(self, text, wav, pcm, set_level, captions=None, on_caption=None):
+        """Queue one chunk. Returns at once. Its level and caption events follow the playhead: the chunk sounds when the
+        one before it has finished, or `stream_lag_s` after now when the player is waiting for sound (the player's own
+        buffer), and a caption is posted `output_latency_s` after that (the speaker's delay), as for a clip."""
+        a = self.audio
+        pcm = a._night_pcm(pcm)
+        dur = len(pcm) / (2.0 * self.channels * self.rate)
+        with self._lock:
+            start = max(time.monotonic() + a.stream_lag_s, self.head_end)
+            self.head_end = start + dur
+            last = start + dur
+            if captions and on_caption is not None:
+                last = max(last, start + a.output_latency_s + max(0.0, a.caption_shift_s) + max(off for off, _ in captions))
+            self.events_end = max(self.events_end, last)
+            self.pending.append((text, wav))
+        with a._say_lock:
+            a._audible_until = max(a._audible_until, start + a.output_latency_s + dur)
+        self.chunks += 1
+        self._q.put((text, wav, pcm))
+        th = threading.Thread(target=a._follow, daemon=True, name="mira-follow", args=(
+            self.done, wav, start, start + a.output_latency_s, captions, on_caption, set_level))
+        th.start()
+        self._followers.append(th)
+
+    def finish(self, live=lambda: True, set_level=None):
+        """No more chunks: let the player drain and exit. Returns the chunks it never played (empty when all went well),
+        in order. A turn that is no longer live ends the player at once instead."""
+        self._q.put(None)
+        with self._lock:
+            tail = max(0.0, self.head_end - time.monotonic())
+        deadline = time.monotonic() + tail + self.audio.stream_drain_s
+        while time.monotonic() < deadline:
+            if not live():
+                break
+            if self._writer.is_alive():
+                self._writer.join(0.02)
+            elif self.proc.poll() is not None:
+                break
+            else:
+                try:
+                    self.proc.wait(0.02)
+                except subprocess.TimeoutExpired:
+                    pass
+        self.close(kill=self.proc.poll() is None)
+        if self.proc.returncode == 0:
+            # How long after the playhead ran out the player really went: the number to set stream_lag_s and
+            # output_latency_s by (negative: it went before the playhead said it would).
+            with self._lock:
+                log(f"stream drained {int((time.monotonic() - self.head_end) * 1000)} ms after the playhead end "
+                    f"({self.chunks} clips)")
+        # The player is out of audio when it exits, but the speaker (and the caption clock, see play) is a little behind
+        # it: let the events of the last clip run out before the threads are told to stop.
+        with self._lock:
+            until = self.events_end + 0.05
+        until = min(until, time.monotonic() + STREAM_EVENT_WAIT_MAX_S)
+        while time.monotonic() < until and live():
+            time.sleep(0.02)
+        self.done.set()
+        for th in self._followers:
+            th.join(timeout=self.audio.follow_join_s)
+        if set_level is not None:
+            set_level(0.0)
+        with self._lock:
+            died = self._dead or self.proc.returncode not in (0, None)
+            lost = list(self.pending) if died and live() else []
+            self.pending = []
+            nothing_played = self.written == 0
+        if died and nothing_played and live():
+            self.audio.stream_failed(self)
+        return lost
+
+    def close(self, kill=False):
+        if kill:
+            self.audio._kill(self.proc)
+        else:
+            try:
+                self.proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                self.audio._kill(self.proc)
+        with self.audio._say_lock:
+            self.audio._say_procs.discard(self.proc)
+
+
 class MiraAudio:
     """The `playback` service (spec 2.2)."""
 
     def __init__(self, bin="mira-audio", call_timeout_s=120.0, level_lag=0.15, chime="", envelope_step_s=0.1,
                  follow_join_s=1.0, level_scale=8.0, night_window="", night_gain=0.5, caption_shift_s=0.15,
                  gapless_chunks=True, chunk_prestart_s=0.0, output_latency_s=0.3, chunk_margin_s=0.1,
-                 chunk_first_serial=True):
+                 chunk_first_serial=True, stream_play=False, stream_rate=24000, stream_lag_s=0.1, duck_wait_s=5.0,
+                 stream_drain_s=4.0, stream_retry_s=300.0):
         self.bin, self.call_timeout_s, self.level_lag, self.chime = bin, call_timeout_s, level_lag, chime
         self.envelope_step_s, self.follow_join_s, self.level_scale = envelope_step_s, follow_join_s, level_scale
         self.night_window, self.night_gain = night_window, night_gain
         self.caption_shift_s, self.gapless_chunks, self.chunk_prestart_s = caption_shift_s, gapless_chunks, chunk_prestart_s
         self.output_latency_s, self.chunk_first_serial = output_latency_s, chunk_first_serial
+        self.stream_play, self.stream_rate, self.stream_lag_s = stream_play, stream_rate, stream_lag_s
+        self.duck_wait_s, self.stream_drain_s, self.stream_retry_s = duck_wait_s, stream_drain_s, stream_retry_s
+        self._stream_off_until = 0.0  # a say-stream that would not start (an older mira-audio) is not tried again before this
         self.chunk_timing = ChunkTiming(chunk_margin_s)  # shared by every reply's speaker: it learns from overlaps
         self._audible_until = 0.0  # monotonic time the clip ahead should stop being heard (caption clock, see say_file)
         self._stop_gen = 0         # bumped by stop(): a `say` that was starting when it ran is ended as soon as it exists
@@ -140,6 +298,62 @@ class MiraAudio:
         self.stopped += len(procs)
         return len(procs)
 
+    def open_stream(self, rate=None, channels=1):
+        """Start `mira-audio say-stream` for one reply and return its PcmStream, or None when streaming is off, was found
+        unavailable a moment ago, or the process cannot start (the caller then plays clip by clip as before)."""
+        if not self.stream_play or time.monotonic() < self._stream_off_until:
+            return None
+        rate = int(rate or self.stream_rate)
+        gen = self._stop_gen
+        try:
+            proc = subprocess.Popen([self.bin, "say-stream", str(rate), str(channels)], stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            log(f"mira-audio say-stream failed: {type(e).__name__}")
+            self._stream_off_until = time.monotonic() + self.stream_retry_s
+            return None
+        with self._say_lock:
+            self._say_procs.add(proc)
+            stopped_meanwhile = self._stop_gen != gen
+        if stopped_meanwhile:
+            self._kill(proc)
+        return PcmStream(self, proc, rate, channels)
+
+    def stream_failed(self, stream):
+        """The stream's player was gone before it took any sound: an older mira-audio (no say-stream) or no output. Do not
+        start one for the next few minutes; every reply would pay for it."""
+        rc = stream.proc.poll()
+        self._stream_off_until = time.monotonic() + self.stream_retry_s
+        log(f"mira-audio say-stream did not start (rc {rc}): playing clip by clip for {int(self.stream_retry_s)} s")
+
+    def _night_pcm(self, pcm):
+        """`pcm` scaled by night_gain inside the night window, otherwise as it is."""
+        if not (self.night_window and in_window(self.night_window, self.minute_of_day())):
+            return pcm
+        x = np.frombuffer(pcm, dtype="<i2").astype(np.float64) * self.night_gain
+        return np.clip(np.rint(x), -32768, 32767).astype("<i2").tobytes()
+
+    def _follow(self, done, wav, t0, cap_t0, captions, on_caption, set_level):
+        """The ring level of a clip at `t0` and its caption groups from `cap_t0`, until `done` is set. The loudness is
+        worked out here, while the player starts: on the Pi it costs a tenth of a second or more, which used to be spent
+        before the sound could begin."""
+        events = [(t0 + at, 0, lvl) for at, lvl in self.envelope(wav)]
+        if captions and on_caption is not None:
+            events += [(cap_t0 + max(0.0, off + self.caption_shift_s), 1, text) for off, text in captions]
+        events.sort(key=lambda e: (e[0], e[1]))
+        for at, kind, val in events:
+            wait = at - time.monotonic()
+            if wait > 0 and done.wait(wait):
+                return
+            if kind == 0:
+                set_level(val)
+            else:
+                try:
+                    on_caption(val)
+                except Exception as e:  # a caption is never worth stopping the voice for
+                    log(f"caption post failed: {type(e).__name__}")
+        set_level(0.0)
+
     def call(self, *cmd):
         if self.night_window and len(cmd) > 1 and cmd[0] == "say" and in_window(self.night_window, self.minute_of_day()):
             return self._night_say(cmd)
@@ -182,27 +396,7 @@ class MiraAudio:
             cap_t0 = max(t0 + self.output_latency_s, self._audible_until)
             self._audible_until = cap_t0 + dur
 
-        def follow():
-            # The loudness is worked out here, while the player starts: on the Pi it costs a tenth of a second or more,
-            # which used to be spent before the sound could begin.
-            events = [(t0 + at, 0, lvl) for at, lvl in self.envelope(wav)]
-            if captions and on_caption is not None:
-                events += [(cap_t0 + max(0.0, off + self.caption_shift_s), 1, text) for off, text in captions]
-            events.sort(key=lambda e: (e[0], e[1]))
-            for at, kind, val in events:
-                wait = at - time.monotonic()
-                if wait > 0 and done.wait(wait):
-                    return
-                if kind == 0:
-                    set_level(val)
-                else:
-                    try:
-                        on_caption(val)
-                    except Exception as e:  # a caption is never worth stopping the voice for
-                        log(f"caption post failed: {type(e).__name__}")
-            set_level(0.0)
-
-        th = threading.Thread(target=follow, daemon=True)
+        th = threading.Thread(target=self._follow, daemon=True, args=(done, wav, t0, cap_t0, captions, on_caption, set_level))
         th.start()
         rc = None
         stop_gen = self._stop_gen
@@ -236,6 +430,9 @@ class PlaybackMiraaudio(PluginBase):
         p.night_window, p.night_gain = cfg.night_window, cfg.night_gain
         p.caption_shift_s, p.gapless_chunks, p.chunk_prestart_s = cfg.caption_shift_s, cfg.gapless_chunks, cfg.chunk_prestart_s
         p.output_latency_s, p.chunk_first_serial = cfg.output_latency_s, cfg.chunk_first_serial
+        p.stream_play, p.stream_rate, p.stream_lag_s = cfg.stream_play, cfg.stream_rate, cfg.stream_lag_s
+        p.duck_wait_s, p.stream_drain_s = cfg.duck_wait_s, cfg.stream_drain_s
+        p._stream_off_until = 0.0  # a changed setting is a fresh try
         p.chunk_timing.margin_s = cfg.chunk_margin_s
 
     def start(self):
@@ -280,6 +477,16 @@ SPEC = PluginSpec(
              "adds more after a measured overlap.", unit="s", min=0, max=0.5),
         Knob("chunk_first_serial", "bool", True, "Start the second chunk's player only once the first has ended: the "
              "first wakes the speaker and starts late."),
+        Knob("stream_play", "bool", True, "Open the reply's player during synthesis and write clips into it: no player start before "
+             "the sound, no gaps. Needs mira-audio say-stream."),
+        Knob("stream_rate", "int", 24000, "Sample rate the reply's player is opened with, the voice server's (Kokoro 24000); "
+             "clips at another rate play one by one.", unit="Hz", min=8000, max=96000),
+        Knob("stream_lag_s", "float", 0.1, "Delay from a clip written into an idle player to its sound (the player's own "
+             "buffer); the ring level and captions are timed from it.", unit="s", min=0, max=1),
+        Knob("duck_wait_s", "float", 0.15, "The longest the first sound waits for the music to finish ducking; the duck starts "
+             "with the synthesis. 5 is the old wait.", unit="s", min=0, max=5),
+        Knob("stream_drain_s", "float", 4.0, "Seconds beyond a reply's end the player may take to drain before it is ended.",
+             unit="s", min=0.5, max=30),
         Knob("night_window", "time_window", "", "Local time window (HH:MM-HH:MM) in which she plays more quietly; empty is off."),
         Knob("night_gain", "float", 0.5, "How loud she is inside the night window, as a share of normal.",
              unit="share", min=0.1, max=1.0),

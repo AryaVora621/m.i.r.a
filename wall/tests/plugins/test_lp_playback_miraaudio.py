@@ -259,7 +259,10 @@ def test_live_knobs_apply():
         "caption_shift_s": (0.4, lambda p: a.caption_shift_s), "gapless_chunks": (False, lambda p: a.gapless_chunks),
         "chunk_prestart_s": (0.1, lambda p: a.chunk_prestart_s),
         "output_latency_s": (0.5, lambda p: a.output_latency_s), "chunk_margin_s": (0.2, lambda p: a.chunk_timing.margin_s),
-        "chunk_first_serial": (False, lambda p: a.chunk_first_serial)})
+        "chunk_first_serial": (False, lambda p: a.chunk_first_serial),
+        "stream_play": (False, lambda p: a.stream_play), "stream_rate": (22050, lambda p: a.stream_rate),
+        "stream_lag_s": (0.2, lambda p: a.stream_lag_s), "duck_wait_s": (1.0, lambda p: a.duck_wait_s),
+        "stream_drain_s": (9.0, lambda p: a.stream_drain_s)})
     assert not [k for k in SPEC.knobs if k.applies != "live"]
 
 
@@ -440,3 +443,181 @@ def test_the_new_playback_knobs_have_bluetooth_sane_defaults():
     k = {x.name: x for x in SPEC.knobs}
     assert (k["output_latency_s"].default, k["chunk_margin_s"].default, k["chunk_first_serial"].default) == (0.3, 0.1, True)
     assert all(k[n].applies == "live" for n in ("output_latency_s", "chunk_margin_s", "chunk_first_serial"))
+
+
+# -- the reply's player (say-stream) -----------------------------------------------------------------------------------
+
+def _fake_stream_audio(tmp_path, mode="keep", sleep=0.0, code=0):
+    """A `mira-audio` whose say-stream copies its stdin to a file (`keep`), or exits at once with `code` (`die`)."""
+    out = tmp_path / "stream.pcm"
+    log = tmp_path / "stream.log"
+    script = tmp_path / "mira-audio"
+    if mode == "keep":
+        body = f'echo "$@" >> "{log}"\ncat > "{out}"\nsleep {sleep}\nexit 0'
+    elif mode == "hang":
+        body = f'echo "$@" >> "{log}"\nexec sleep 30'
+    else:
+        body = f'echo "$@" >> "{log}"\nexit {code}'
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+    return str(script), out, log
+
+
+def _pcm_wav(seconds=0.2, rate=24000, freq=300.0, peak=20000, channels=1):
+    return _wav(peak=peak, seconds=seconds, rate=rate, freq=freq)
+
+
+def _stream_audio(tmp_path, **kw):
+    mode = kw.pop("mode", "keep")
+    script, out, log = _fake_stream_audio(tmp_path, mode, kw.pop("sleep", 0.0), kw.pop("code", 0))
+    a = pm.MiraAudio(bin=script, stream_play=True, **kw)
+    return a, out, log
+
+
+def test_a_stream_is_started_with_the_rate_and_takes_the_clips_back_to_back(tmp_path):
+    a, out, log = _stream_audio(tmp_path)
+    st = a.open_stream()
+    assert st is not None and st.alive() in (True, False)
+    w1, w2 = _pcm_wav(0.2, freq=200), _pcm_wav(0.3, freq=400)
+    levels = []
+    for i, w in enumerate((w1, w2)):
+        pcm = st.pcm_of(w)
+        assert pcm is not None
+        st.play(f"c{i}", w, pcm, levels.append)
+    lost = st.finish(set_level=levels.append)
+    assert lost == []
+    assert log.read_text().split() == ["say-stream", "24000", "1"]
+    assert out.read_bytes() == pm.wav_pcm(w1)[0] + pm.wav_pcm(w2)[0]
+    assert levels[-1] == 0.0 and st.written == 2 and not a._say_procs
+
+
+def test_the_playhead_joins_clips_and_starts_an_idle_player_after_the_lag(tmp_path):
+    a, out, log = _stream_audio(tmp_path, stream_lag_s=0.1)
+    st = a.open_stream()
+    t0 = time.monotonic()
+    st.play("a", _pcm_wav(0.4), st.pcm_of(_pcm_wav(0.4)), lambda v: None)
+    first_end = st.head_end
+    assert first_end == pytest.approx(t0 + 0.1 + 0.4, abs=0.08)
+    st.play("b", _pcm_wav(0.2), st.pcm_of(_pcm_wav(0.2)), lambda v: None)
+    assert st.head_end == pytest.approx(first_end + 0.2, abs=0.005)    # no gap, no overlap
+    st.finish()
+    time.sleep(0.05)
+    # the player went quiet: the next clip is not queued behind a past playhead
+    st2 = a.open_stream()
+    time.sleep(0.5)
+    n = time.monotonic()
+    st2.play("c", _pcm_wav(0.2), st2.pcm_of(_pcm_wav(0.2)), lambda v: None)
+    assert st2.head_end == pytest.approx(n + 0.1 + 0.2, abs=0.08)
+    st2.finish()
+
+
+def test_captions_follow_the_playhead_and_the_speaker_delay(tmp_path):
+    a, out, log = _stream_audio(tmp_path, stream_lag_s=0.05, output_latency_s=0.2, caption_shift_s=0.0)
+    st = a.open_stream()
+    posted = []
+    t0 = time.monotonic()
+    w = _pcm_wav(0.3)
+    st.play("c", w, st.pcm_of(w), lambda v: None, captions=[(0.0, "first words"), (0.15, "more")],
+            on_caption=lambda txt: posted.append((txt, time.monotonic() - t0)))
+    st.finish(lambda: True)
+    assert [t for t, _ in posted] == ["first words", "more"]
+    assert posted[0][1] == pytest.approx(0.05 + 0.2, abs=0.1) and posted[1][1] - posted[0][1] == pytest.approx(0.15, abs=0.08)
+
+
+def test_a_clip_at_another_rate_or_width_is_not_taken_as_it_is(tmp_path):
+    a, out, log = _stream_audio(tmp_path)
+    st = a.open_stream()
+    assert st.pcm_of(_pcm_wav(0.2, rate=22050)) is None
+    assert st.pcm_of(b"not a wav") is None
+    st.finish()
+
+
+def test_night_gain_scales_the_pcm_of_a_stream(tmp_path):
+    a, out, log = _stream_audio(tmp_path, night_window="00:00-23:59", night_gain=0.5)
+    st = a.open_stream()
+    w = _pcm_wav(0.2, peak=20000)
+    st.play("c", w, st.pcm_of(w), lambda v: None)
+    st.finish()
+    got = np.frombuffer(out.read_bytes(), dtype="<i2")
+    assert int(np.max(np.abs(got))) == pytest.approx(10000, abs=2)
+    other = tmp_path / "day"
+    other.mkdir()
+    a2, out2, _ = _stream_audio(other, night_window="")
+    st2 = a2.open_stream()
+    st2.play("c", w, st2.pcm_of(w), lambda v: None)
+    st2.finish()
+    assert int(np.max(np.abs(np.frombuffer(out2.read_bytes(), dtype="<i2")))) == 20000
+
+
+def test_a_player_that_dies_gives_the_unplayed_clips_back_and_is_not_tried_again(tmp_path):
+    a, out, log = _stream_audio(tmp_path, mode="die", code=2, stream_retry_s=60.0)
+    st = a.open_stream()
+    time.sleep(0.2)                                   # the old mira-audio has printed its usage and gone
+    w = _pcm_wav(0.2)
+    st.play("one", w, st.pcm_of(w), lambda v: None)
+    st.play("two", w, st.pcm_of(w), lambda v: None)
+    lost = st.finish()
+    assert [t for t, _ in lost] == ["one", "two"]
+    assert a.open_stream() is None and a._stream_off_until > time.monotonic() + 30
+    a._stream_off_until = 0.0
+    assert a.open_stream() is not None                # a changed setting (or the time) lets it try again
+
+
+def test_stream_play_off_and_a_missing_binary_give_no_stream(tmp_path):
+    assert pm.MiraAudio(bin="mira-audio").open_stream() is None
+    a = pm.MiraAudio(bin=str(tmp_path / "nope"), stream_play=True)
+    assert a.open_stream() is None and a._stream_off_until > time.monotonic()
+
+
+def test_stop_ends_a_stream_at_once_and_a_dead_turn_loses_nothing_to_replay(tmp_path):
+    a, out, log = _stream_audio(tmp_path, mode="hang")
+    st = a.open_stream()
+    w = _pcm_wav(0.2)
+    st.play("c", w, st.pcm_of(w), lambda v: None)
+    time.sleep(0.15)
+    t0 = time.monotonic()
+    assert a.stop() == 1
+    lost = st.finish(lambda: False)
+    assert time.monotonic() - t0 < 2.0 and lost == [] and st.proc.poll() is not None
+
+
+def test_a_stream_opened_while_stop_ran_is_ended_as_it_starts(tmp_path, monkeypatch):
+    a, out, log = _stream_audio(tmp_path, mode="hang")
+    real = pm.subprocess.Popen
+
+    def popen_then_stop(*args, **kw):
+        proc = real(*args, **kw)
+        a._stop_gen += 1               # stop() ran between the decision to play and the player existing (see _run)
+        return proc
+
+    monkeypatch.setattr(pm.subprocess, "Popen", popen_then_stop)
+    st = a.open_stream()
+    assert st is not None
+    st.proc.wait(timeout=3)            # it was ended, not left sounding over the next turn
+    assert st.proc.returncode is not None
+    st.finish(lambda: False)
+
+
+def test_the_stream_keeps_a_say_file_unchanged(tmp_path):
+    script, log, keep = _fake_audio(tmp_path)
+    a = pm.MiraAudio(bin=script, stream_play=True)
+    p, levels = _say(a, tmp_path, _wav(seconds=0.3))
+    assert log.read_text().split()[:1] == ["say"] and levels[-1] == 0.0
+
+
+def test_a_stream_without_captions_does_not_wait_for_the_speaker_delay_after_the_player_is_done(tmp_path):
+    a, out, log = _stream_audio(tmp_path, stream_lag_s=0.05, output_latency_s=0.5, caption_shift_s=0.3)
+    st = a.open_stream()
+    w = _pcm_wav(0.2)
+    t0 = time.monotonic()
+    st.play("c", w, st.pcm_of(w), lambda v: None)
+    st.finish(set_level=lambda v: None)
+    assert time.monotonic() - t0 < 0.6      # the clip ends at 0.25 s; the 0.8 s of caption delay only applies to captions
+    other = tmp_path / "cap"
+    other.mkdir()
+    a2, out2, _ = _stream_audio(other, stream_lag_s=0.05, output_latency_s=0.5, caption_shift_s=0.3)
+    st2 = a2.open_stream()
+    t1 = time.monotonic()
+    st2.play("c", w, st2.pcm_of(w), lambda v: None, captions=[(0.0, "words")], on_caption=lambda t: None)
+    st2.finish(set_level=lambda v: None)
+    assert time.monotonic() - t1 >= 0.75    # the caption is due at 0.05 + 0.5 + 0.3

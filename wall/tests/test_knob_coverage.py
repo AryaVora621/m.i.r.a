@@ -269,6 +269,11 @@ def test_every_knob_default_is_accounted_for():
         "playback.miraaudio.chunk_prestart_s",
         # two clips never sound together, captions follow the audible start (2026-11-15)
         "playback.miraaudio.output_latency_s", "playback.miraaudio.chunk_margin_s", "playback.miraaudio.chunk_first_serial",
+        # first sound sooner (2026-11-15): a player opened during synthesis and fed raw audio, a shorter duck wait, a cache
+        # of short lines and an optional hard cut of the first chunk
+        "playback.miraaudio.stream_play", "playback.miraaudio.stream_rate", "playback.miraaudio.stream_lag_s",
+        "playback.miraaudio.duck_wait_s", "playback.miraaudio.stream_drain_s", "tts.remote.cache_items",
+        "tts.remote.cache_ttl_s", "tts.remote.cache_max_chars", "tts.remote.warm_lines", "tts.remote.first_chunk_hard_cut",
     }
     unexplained = set(KNOBS) - from_flag_env - from_literal - new_in_plugin_engine
     unexplained = {k for k in unexplained if not k.startswith(NEW_PLUGINS)}

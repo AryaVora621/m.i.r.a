@@ -565,6 +565,7 @@ class Listener:
             return None
         return _Streamed(self._speaker(t), StreamSplitter(
             first_chars=int(getattr(self.tts, "first_chunk_chars", 90)), max_sentences=self._speak_cap(),
+            hard_cut=int(getattr(self.tts, "first_chunk_hard_cut", 0) or 0),
             max_chars=int(getattr(self.tts, "chunk_limit", 280)) * int(getattr(self.tts, "max_chunks", 3)),
             chunk_limit=int(getattr(self.tts, "chunk_limit", 280))))
 
