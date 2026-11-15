@@ -1,5 +1,8 @@
 {
-  "bind": ["127.0.0.1", "100.77.98.89"],
+  "bind": [
+    "127.0.0.1",
+    "100.77.98.89"
+  ],
   "port": 8771,
   "token_file": "~/.config/mira-brain/token",
   "claude_bin": "~/.local/share/claude-remote/claude",
@@ -12,6 +15,11 @@
   "briefs_token_file": "~/.config/mira-brain/briefs.token",
   "briefs_cache_s": 10,
   "briefs_timeout_s": 1.5,
+  "quick_token_file": "~/.config/mira-brain/quick.token",
+  "quick_cache_s": 60,
+  "quick_timeout_s": 1.5,
+  "quick_retry_s": 15,
+  "notes_dir": "~/Desktop/Personal Projects/obsidianVault",
   "relay_cmd": null,
   "relay_bridge_session_id": "session_015JGQYbGtGppoiUxnvQSn7E",
   "relay_timeout_s": 60,

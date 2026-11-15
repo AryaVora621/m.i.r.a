@@ -19,6 +19,10 @@ SESSION_RE = re.compile(
     r"\b(sessions?|claude|agents?|what'?s going on with|status of|needs? me|waiting on me|anything need me|"
     r"answer|reply|tell the|ask the|working on)\b", re.I)
 
+# The words that mean the Claude sessions and nothing else ("status of" alone also opens a question about a project).
+SESSION_STRONG_RE = re.compile(
+    r"\b(sessions?|claude|agents?|needs? me|waiting on me|anything need me|answer|reply|tell the|ask the)\b", re.I)
+
 # Words that are in nearly every title or project name here and say nothing about which session he means.
 STOP_WORDS = frozenset((
     "mira", "claude", "session", "sessions", "with", "from", "this", "that", "work", "working", "remote", "agent",
@@ -31,6 +35,10 @@ Q_CHARS, A_CHARS, U_CHARS, SHORT_A_CHARS = 200, 220, 120, 100
 
 def looks_session_related(text):
     return bool(SESSION_RE.search(text or ""))
+
+
+def strongly_session_related(text):
+    return bool(SESSION_STRONG_RE.search(text or ""))
 
 
 def _words(s):

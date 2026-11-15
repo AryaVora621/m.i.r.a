@@ -29,6 +29,10 @@ class BriefsServer:
         self.status = 200
         self.hits = 0
         self.auth = []
+        self.quick = {}  # topic -> payload dict served at /api/hooks/quick/<topic>; a missing topic answers 503
+        self.quick_hits = []  # topics asked for, in order
+        self.quick_auth = []
+        self.quick_delay = 0.0
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -36,6 +40,19 @@ class BriefsServer:
                 pass
 
             def do_GET(self):
+                if self.path.startswith("/api/hooks/quick/"):
+                    topic = self.path.rsplit("/", 1)[1]
+                    outer.quick_hits.append(topic)
+                    outer.quick_auth.append(self.headers.get("Authorization"))
+                    time.sleep(outer.quick_delay)
+                    code, data = (200, outer.quick[topic]) if topic in outer.quick else (503, {"detail": "no data"})
+                    body = json.dumps(data).encode()
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 outer.hits += 1
                 outer.auth.append(self.headers.get("Authorization"))
                 body = json.dumps(outer.payload).encode()
@@ -124,12 +141,15 @@ class Rig:
             "import os, sys\n"
             "open(%r, 'w').write(sys.stdin.read())\n"
             "print('ERROR nope' if os.environ.get('MIRA_TEST_RELAY_FAIL') else 'OK')\n" % self.relay_in)
+        self.quick_token_file = str(tmp_path / "quick.token")
+        open(self.quick_token_file, "w").write("quick-token-xyz\n")
         self.briefs = BriefsServer()
         self.briefs.payload = payload(brief())
         cfg_over = {
             "bind": ["127.0.0.1"], "port": 0, "token_file": self.token_file, "claude_bin": FAKE,
             "state_dir": str(tmp_path / "cwd"), "log_file": str(tmp_path / "brain.log"),
             "agentos_url": self.briefs.url, "briefs_token_file": self.briefs_token_file,
+            "quick_token_file": self.quick_token_file, "notes_dir": "", "quick_retry_s": 0.0,
             "relay_cmd": [sys.executable, str(relay_script)], "warm_after_s": 0.0, "pool_spares": 1,
             "turn_timeout_s": 10.0}
         cfg_over.update(over)

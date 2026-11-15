@@ -1,5 +1,6 @@
 """One voice turn, start to finish: confirm step, context prefetch, the warm process, output filtering, events."""
 
+import os
 import queue
 import re
 import subprocess
@@ -7,6 +8,8 @@ import threading
 import time
 import uuid
 
+import daycontext as day_mod
+import notes as notes_mod
 import relay as relay_mod
 import sessions as sess_mod
 from common import ConfigError, bin_argv, local_time_label
@@ -61,6 +64,8 @@ class Conversation:
         self.keymap = sess_mod.KeyMap()
         self.pending = None
         self.history = []  # [(what Arya said, what Mira answered)], the last HISTORY_EXCHANGES answered turns
+        self.last_topics = ()  # DAY topics of the previous turn: "and tomorrow?" carries on the weather question
+        self.last_note = None  # the vault note the previous turn quoted, so a follow-up searches it first
         self.last_used = time.time()
 
     def remember(self, said, reply):
@@ -73,6 +78,8 @@ class Engine:
         self.pool = pool or Pool(cfg, load_system_prompt(cfg), log)
         self.sessions = sessions if sessions is not None else (
             sess_mod.SessionsSource(cfg, log) if cfg.get("agentos_url") else None)
+        self.day = day_mod.QuickSource(cfg, log) if cfg.get("agentos_url") and cfg.get("quick_token_file") else None
+        self.notes = notes_mod.NotesIndex(cfg["notes_dir"], log=log) if cfg.get("notes_dir") else None
         self.relay_fn = relay_fn or self._default_relay
         self.convs = {}
         self.convs_lock = threading.Lock()
@@ -82,6 +89,10 @@ class Engine:
     def start(self):
         self.pool.start()
         threading.Thread(target=self._read_version, daemon=True).start()
+        if self.notes is not None:
+            self.notes.start()
+        if self.day is not None:
+            self.day.refresh_async()
 
     def stop(self):
         self.pool.stop()
@@ -162,7 +173,7 @@ class Engine:
                 conv.remember(text, "Not sent.")
                 return self._say("Not sent.", t0, emit, rec, [])
         t1 = time.monotonic()
-        msg = self.build_message(text, conv)
+        msg = self.build_message(text, conv, rec)
         rec["ms_context"] = int((time.monotonic() - t1) * 1000)
         for attempt in (1, 2):
             try:
@@ -177,22 +188,64 @@ class Engine:
         rec["route"] = "error"
         emit("error", {"message": "brain process died"})
 
-    def build_message(self, text, conv):
+    def build_message(self, text, conv, rec=None):
+        rec = {} if rec is None else rec
         parts = ["CONTEXT (local time %s)" % local_time_label()]
-        block = self._sessions_block(text, conv)
+        notes = self._notes_block(text, conv, rec)
+        block = self._sessions_block(text, conv, suppress=bool(notes) and not sess_mod.strongly_session_related(text))
         if block:
             parts.append(block)
+        day = self._day_block(text, conv, rec)
+        if day:
+            parts.append(day)
+        if notes:
+            parts.append(notes)
         return "\n".join(parts) + "\nARYA SAID: " + text
 
-    def _sessions_block(self, text, conv):
+    def _sessions_block(self, text, conv, suppress=False):
         src = self.sessions
         if src is None:
             return ""
-        related = sess_mod.looks_session_related(text) or src.matches_title(text)
+        related = not suppress and (sess_mod.looks_session_related(text) or src.matches_title(text))
         if not related:
             src.refresh_async()
             return ""
         return sess_mod.render_block(src.get(), conv.keymap, text)
+
+    def _day_block(self, text, conv, rec):
+        """Weather, calendar, school and printers when the text (or the previous turn's topic) is about them."""
+        src = self.day
+        if src is None:
+            return ""
+        topics = day_mod.topics_for(text, conv.last_topics)
+        conv.last_topics = tuple(topics)
+        if not topics:
+            src.refresh_async()  # keep the next related turn from waiting on a cold cache
+            return ""
+        t0 = time.monotonic()
+        try:
+            block = day_mod.render_block(src.get(topics))
+        except Exception as e:  # the day data must never fail the turn
+            self.log.write(route="day_error", error=type(e).__name__)
+            return ""
+        rec["day"] = ",".join(topics)
+        rec["ms_day"] = int((time.monotonic() - t0) * 1000)
+        return block
+
+    def _notes_block(self, text, conv, rec):
+        """The best vault sections for a question about his projects, machines or decisions (no model call)."""
+        idx = self.notes
+        if idx is None:
+            return ""
+        t0 = time.monotonic()
+        follow = len(text.split()) <= 8 and day_mod.FOLLOWUP_RE.search(text.strip())
+        block, path = idx.lookup(text, prefer=conv.last_note if follow else None)
+        rec["ms_notes"] = int((time.monotonic() - t0) * 1000)
+        if not block:
+            return ""
+        conv.last_note = path
+        rec["notes"] = os.path.basename(path)[:40]
+        return block
 
     def _ms(self, t0):
         return int((time.monotonic() - t0) * 1000)

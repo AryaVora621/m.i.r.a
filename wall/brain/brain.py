@@ -140,7 +140,7 @@ def cmd_selftest(args):
         cfg = load_config(None, {
             "bind": ["127.0.0.1"], "port": 0, "token_file": token_file, "claude_bin": fake,
             "state_dir": os.path.join(tmp, "cwd"), "log_file": os.path.join(tmp, "brain.log"),
-            "agentos_url": "", "warm_after_s": 0.0})
+            "agentos_url": "", "notes_dir": "", "warm_after_s": 0.0})
         engine, _ = build_engine(cfg)
         servers = make_servers(cfg, engine)
         engine.start()

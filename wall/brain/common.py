@@ -27,6 +27,13 @@ DEFAULTS = {
     "briefs_token_file": "~/.config/mira-brain/briefs.token",
     "briefs_cache_s": 10.0,
     "briefs_timeout_s": 1.5,
+    # DAY block: Agent OS's quick route (tailnet callers, bearer token). "" token file or a missing file = no DAY block.
+    "quick_token_file": "~/.config/mira-brain/quick.token",
+    "quick_cache_s": 60.0,
+    "quick_timeout_s": 1.5,
+    "quick_retry_s": 15.0,
+    # NOTES block: the owner's Obsidian vault clone, searched under Projects/, Tools/ and Memories/ only. "" turns it off.
+    "notes_dir": "~/Desktop/Personal Projects/obsidianVault",
     "relay_cmd": None,
     "relay_bridge_session_id": "session_015JGQYbGtGppoiUxnvQSn7E",
     "relay_timeout_s": 60.0,
@@ -45,7 +52,7 @@ DEFAULTS = {
 }
 
 PATH_KEYS = ("token_file", "claude_bin", "prompt_file", "persona_file", "state_dir", "briefs_token_file",
-             "sessions_dir", "log_file")
+             "sessions_dir", "log_file", "quick_token_file")
 
 # Child processes must never inherit an API key or a parent Claude Code's own settings: the warm processes use the
 # subscription login, not whatever the launching shell happened to export.
@@ -108,6 +115,8 @@ def load_config(path=None, overrides=None):
         raise ConfigError("bind must list at least one address")
     if not isinstance(cfg["port"], int) or not 0 <= cfg["port"] <= 65535:
         raise ConfigError("port must be 0..65535")
+    if cfg["notes_dir"]:
+        cfg["notes_dir"] = expand_path(cfg["notes_dir"])
     if cfg["effort"] not in EFFORTS:
         raise ConfigError("effort must be one of: %s" % ", ".join(repr(e) for e in EFFORTS))
     if cfg["relay_cmd"] is not None and (not isinstance(cfg["relay_cmd"], list) or not cfg["relay_cmd"]):
