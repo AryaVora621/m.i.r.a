@@ -267,6 +267,8 @@ def test_every_knob_default_is_accounted_for():
         "brain.hermes.stream_speech", "brain.hermes.speak_max_sentences", "tts.remote.first_chunk_chars",
         "loop.turns.caption_sync", "playback.miraaudio.caption_shift_s", "playback.miraaudio.gapless_chunks",
         "playback.miraaudio.chunk_prestart_s",
+        # two clips never sound together, captions follow the audible start (2026-11-15)
+        "playback.miraaudio.output_latency_s", "playback.miraaudio.chunk_margin_s", "playback.miraaudio.chunk_first_serial",
     }
     unexplained = set(KNOBS) - from_flag_env - from_literal - new_in_plugin_engine
     unexplained = {k for k in unexplained if not k.startswith(NEW_PLUGINS)}

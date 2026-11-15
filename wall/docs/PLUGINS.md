@@ -43,6 +43,7 @@ Answers first from mira-brain on the mini; Hermes takes over when it cannot.
 | deadline_s | float | 20 | 5..120 | s | live | deny | Longest one fast answer may take in all once she is speaking; past it she stops waiting. |
 | fail_reply | str | I lost my train of thought. | 1..200 chars | chars | live | deny | Spoken after the brain fails mid answer. |
 | conversation_ttl | float | 180 | 30..1800 | s | live | deny | Idle time before the brain starts a fresh conversation. |
+| screens | bool | true |  |  | live | deny | Let mira-brain put a short answer or list on the wall itself (through intent.screens, which must be on) instead of handing the request to Hermes. |
 
 ### brain.hermes
 
@@ -287,9 +288,12 @@ Plays replies through mira-audio, ducking the music, quieter inside the night wi
 | chime | path | ${HERE}/assets/offline.wav |  |  | live | deny | Sound played when speech is offline. |
 | envelope_step_s | float | 0.1 | 0.05..0.5 | s | live | deny | Step of the reply level. |
 | follow_join_s | float | 1 | 0.1..5 | s | live | deny | Seconds to wait for the level thread after a say. |
-| caption_shift_s | float | 0.15 | -0.5..1.5 | s | live | deny | How much later than the ring level a caption group is posted, to cover the post's trip to the wall; raise it if words show before the voice. |
+| caption_shift_s | float | 0.15 | -0.5..1.5 | s | live | deny | How much later than the audible start a caption group is posted, to cover the post's trip to the wall; raise it if words show before the voice. |
+| output_latency_s | float | 0.3 | 0..1.5 | s | live | deny | Speaker delay after the player makes sound (Bluetooth 0.2 to 0.5 s); captions wait this long so words do not show before the voice. |
 | gapless_chunks | bool | true |  |  | live | deny | Start the next spoken chunk's player as the current one's clip length has passed, so the sound carries on instead of pausing about 0.3 s between chunks. |
 | chunk_prestart_s | float | 0 | -0.3..0.3 | s | live | deny | Launch the next chunk's player this much earlier (a gap is negative), on top of gapless_chunks; both players start up alike, so 0 is meant to be seamless. |
+| chunk_margin_s | float | 0.1 | 0..0.5 | s | live | deny | Safety margin on each timed hand-off to the next chunk's player; she adds more after a measured overlap. |
+| chunk_first_serial | bool | true |  |  | live | deny | Start the second chunk's player only once the first has ended: the first wakes the speaker and starts late. |
 | night_window | time_window |  |  |  | live | deny | Local time window (HH:MM-HH:MM) in which she plays more quietly; empty is off. |
 | night_gain | float | 0.5 | 0.1..1 | share | live | deny | How loud she is inside the night window, as a share of normal. |
 

@@ -257,7 +257,9 @@ def test_live_knobs_apply():
         "envelope_step_s": (0.2, lambda p: a.envelope_step_s), "follow_join_s": (2.0, lambda p: a.follow_join_s),
         "night_window": ("22:00-07:00", lambda p: a.night_window), "night_gain": (0.25, lambda p: a.night_gain),
         "caption_shift_s": (0.4, lambda p: a.caption_shift_s), "gapless_chunks": (False, lambda p: a.gapless_chunks),
-        "chunk_prestart_s": (0.1, lambda p: a.chunk_prestart_s)})
+        "chunk_prestart_s": (0.1, lambda p: a.chunk_prestart_s),
+        "output_latency_s": (0.5, lambda p: a.output_latency_s), "chunk_margin_s": (0.2, lambda p: a.chunk_timing.margin_s),
+        "chunk_first_serial": (False, lambda p: a.chunk_first_serial)})
     assert not [k for k in SPEC.knobs if k.applies != "live"]
 
 
@@ -359,3 +361,82 @@ def test_a_say_that_outlives_call_timeout_is_killed_with_its_child(tmp_path):
     assert a.call("say", "x.wav") == 1
     time.sleep(0.2)
     assert not _alive(int(pidfile.read_text()))
+
+
+# ------------------------------------------------------------------ captions follow the sound, not the launch (2026-11-15)
+
+def _caption_times(audio, tmp_path, wav, captions, name="c.wav"):
+    """say_file one clip and return [(seconds after the call began, caption text)] as they were posted."""
+    p = tmp_path / name
+    p.write_bytes(wav)
+    posted, t0 = [], time.monotonic()
+    audio.say_file(str(p), wav, lambda v: None, captions=captions,
+                   on_caption=lambda text: posted.append((round(time.monotonic() - t0, 3), text)))
+    return posted
+
+
+def test_a_caption_waits_for_the_speakers_output_latency(tmp_path):
+    # On the Bluetooth speaker the sound comes about a quarter of a second after the player produces it; a caption posted
+    # on the launch clock showed its words that long before the voice.
+    script, _, _ = _fake_audio(tmp_path, sleep=1.0)
+    audio = pm.MiraAudio(bin=script, level_lag=0.1, caption_shift_s=0.0, output_latency_s=0.4)
+    posted = _caption_times(audio, tmp_path, _wav(seconds=0.8), [(0.0, "first words"), (0.4, "next words")])
+    assert [t for _, t in posted] == ["first words", "next words"]
+    assert posted[0][0] >= 0.48 and posted[1][0] >= posted[0][0] + 0.35   # 0.1 start-up + 0.4 latency, then the offsets
+
+
+def test_zero_output_latency_is_the_old_launch_clock(tmp_path):
+    script, _, _ = _fake_audio(tmp_path, sleep=0.6)
+    audio = pm.MiraAudio(bin=script, level_lag=0.1, caption_shift_s=0.15, output_latency_s=0.0)
+    posted = _caption_times(audio, tmp_path, _wav(seconds=0.5), [(0.0, "words")])
+    assert 0.2 <= posted[0][0] <= 0.4
+
+
+def test_a_caption_never_shows_before_the_clip_ahead_has_ended(tmp_path):
+    # Two players launched close together (chunk_prestart_s, or a slow first player): the second clip's words must not be
+    # posted while the first one is still being heard.
+    import threading
+    script, _, _ = _fake_audio(tmp_path, sleep=0.9)
+    audio = pm.MiraAudio(bin=script, level_lag=0.0, caption_shift_s=0.0, output_latency_s=0.2)
+    out = {}
+
+    def say(name, delay):
+        time.sleep(delay)
+        out[name] = _caption_times(audio, tmp_path, _wav(seconds=0.8), [(0.0, name)], name=name + ".wav")
+
+    a = threading.Thread(target=say, args=("a", 0.0))
+    b = threading.Thread(target=say, args=("b", 0.3))
+    a.start(); b.start(); a.join(); b.join()
+    # a's words are due at 0.2 and last 0.8 s, so b's (launched at 0.3, due 0.5 by its own clock) wait until 1.0
+    b_posted_at = 0.3 + out["b"][0][0]
+    assert b_posted_at >= 0.95
+
+
+def test_stop_reaches_a_say_that_was_still_starting(tmp_path):
+    # stop() can run between the decision to play and the player existing (it only sees registered players): that player
+    # must not sound after a barge-in.
+    b, log, pidfile = _slow_say_bin(tmp_path)
+    a = pm.MiraAudio(bin=str(b))
+    real = pm.subprocess.Popen
+
+    def popen_then_stop(*args, **kw):
+        proc = real(*args, **kw)
+        a.stop()
+        return proc
+
+    pm.subprocess.Popen = popen_then_stop
+    try:
+        t0 = time.monotonic()
+        a.call("say", "x.wav")
+    finally:
+        pm.subprocess.Popen = real
+    assert time.monotonic() - t0 < 2.0
+    time.sleep(0.2)
+    if pidfile.exists() and pidfile.read_text().strip():
+        assert not _alive(int(pidfile.read_text()))
+
+
+def test_the_new_playback_knobs_have_bluetooth_sane_defaults():
+    k = {x.name: x for x in SPEC.knobs}
+    assert (k["output_latency_s"].default, k["chunk_margin_s"].default, k["chunk_first_serial"].default) == (0.3, 0.1, True)
+    assert all(k[n].applies == "live" for n in ("output_latency_s", "chunk_margin_s", "chunk_first_serial"))

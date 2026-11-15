@@ -50,8 +50,8 @@ def test_unterminated_send_is_dropped_not_spoken():
 
 
 def test_stray_markers_and_dashes_and_markdown_are_removed():
-    f, s = run(["wait — what [[note]] is ", "**this** – ok `x`"])
-    assert "[[" not in s and "—" not in s and "–" not in s and "*" not in s and "`" not in s
+    f, s = run(["wait \u2014 what [[note]] is ", "**this** \u2013 ok `x`"])
+    assert "[[" not in s and "\u2014" not in s and "\u2013" not in s and "*" not in s and "`" not in s
     assert s.startswith("wait, what")
 
 
@@ -122,3 +122,49 @@ def test_relay_times_out_and_never_raises(tmp_path):
     script.write_text("import time\ntime.sleep(30)\n")
     assert relay.relay({"title": "t"}, "go", relay_cmd=[sys.executable, str(script)], timeout=0.5) is False
     assert relay.relay({"title": "t"}, "go", relay_cmd=["/nonexistent/cmd"]) is False
+
+
+# -- wall screens from the brain ([[SCREEN ...]], 2026-11-15) -------------------------------------------------------
+
+SCREEN_TEXT = "Equation is on the screen.\n[[SCREEN answer|Elo expected score|E = 1 / (1 + 10^((Rb - Ra) / 400));Ra and Rb are the ratings]]"
+
+
+def test_screen_answer_is_removed_from_speech_and_becomes_an_action_wherever_it_is_split():
+    for cut in range(1, len(SCREEN_TEXT)):
+        f, s = run([SCREEN_TEXT[:cut], SCREEN_TEXT[cut:]])
+        assert s.strip() == "Equation is on the screen.", cut
+        assert f.screens == [{"type": "screen", "template": "answer", "data": {
+            "question": "Elo expected score", "answer": "E = 1 / (1 + 10^((Rb - Ra) / 400))\nRa and Rb are the ratings"}}], cut
+        assert f.sends == [] and not f.escalate
+
+
+def test_screen_list_becomes_list_items():
+    f, s = run(["Here it is. [[SCREEN list|Pack for the meet|batteries; spare servo ;zip ties;]]"])
+    assert s.strip() == "Here it is."
+    assert f.screens == [{"type": "screen", "template": "list", "data": {
+        "title": "Pack for the meet", "items": [{"text": "batteries"}, {"text": "spare servo"}, {"text": "zip ties"}]}}]
+
+
+def test_screen_text_is_made_safe_for_agent_os_and_capped():
+    f, s = run(["Done. [[SCREEN answer|<b>Odd</b> title|x < y see https://evil.example/x; a \u2014 b; " + "w" * 300 + "; fourth]]"])
+    d = f.screens[0]["data"]
+    assert d["question"] == "Odd title"
+    assert "<" not in d["answer"] and "http" not in d["answer"] and "\u2014" not in d["answer"]
+    lines = d["answer"].split("\n")
+    assert len(lines) == 3 and all(len(x) <= 110 for x in lines)   # at most three lines, each short
+
+
+def test_screen_list_is_capped_at_eight_items():
+    f, _ = run(["ok [[SCREEN list|L|" + ";".join("item%d" % i for i in range(20)) + "]]"])
+    assert len(f.screens[0]["data"]["items"]) == 8
+
+
+def test_an_empty_or_malformed_screen_marker_is_dropped_silently():
+    for text in ("ok [[SCREEN answer|T|]]", "ok [[SCREEN list|T|;; ]]", "ok [[SCREEN freeform|T|<b>x</b>]]", "ok [[SCREEN answer]]"):
+        f, s = run([text])
+        assert s.strip() == "ok" and f.screens == [], text
+
+
+def test_a_missing_title_gets_a_default():
+    f, _ = run(["ok [[SCREEN list||a;b]]"])
+    assert f.screens[0]["data"]["title"] == "List"

@@ -131,7 +131,7 @@ def test_dashes_markdown_and_stray_markers_never_reach_the_listener(rig):
     r = rig()
     t = r.turn("dash")
     spoken = "".join(t.deltas)
-    assert "—" not in spoken and "–" not in spoken and "*" not in spoken and "[[" not in spoken
+    assert "\u2014" not in spoken and "\u2013" not in spoken and "*" not in spoken and "[[" not in spoken
     assert t.names[-1] == "done" and "escalate" not in t.names
     assert "wait" in spoken and "what" in spoken
 
@@ -175,3 +175,84 @@ def test_log_has_route_and_timings_and_no_secrets(rig):
     assert turns[1]["ms_first_token"] is None
     raw = open(r.cfg["log_file"]).read()
     assert TOKEN not in raw and "briefs-token-xyz" not in raw
+
+
+# -- Hermes gets the context of an escalation (2026-11-15) ------------------------------------------------------------
+
+def test_escalate_carries_the_last_exchanges_of_that_conversation(rig):
+    r = rig()
+    a = r.turn("how is elo calculated")
+    b = r.turn("and the exact formula", a.conversation)
+    t = r.turn("hermes put it on the wall", a.conversation)
+    assert t.names == ["meta", "escalate"]
+    ctx = t.data("escalate")[0]["context"]
+    assert ctx == ("Arya: how is elo calculated\nMira: Echo: how is elo calculated\n"
+                   "Arya: and the exact formula\nMira: Echo: and the exact formula")
+    assert b.names[-1] == "done"
+
+
+def test_escalate_without_history_has_no_context_field(rig):
+    r = rig()
+    t = r.turn("hermes check my mail")
+    assert t.names == ["meta", "escalate"] and "context" not in t.data("escalate")[0]
+
+
+def test_escalate_context_keeps_three_exchanges_and_at_most_1500_characters(rig):
+    r = rig()
+    first = r.turn("one " + "x" * 400)
+    cid = first.conversation
+    for w in ("two", "three", "four " + "y" * 400, "five " + "z" * 400):
+        r.turn(w, cid)
+    ctx = r.turn("hermes now", cid).data("escalate")[0]["context"]
+    assert len(ctx) <= 1500 and "Arya: one" not in ctx and "Arya: five" in ctx
+    assert ctx.count("Arya: ") <= 3 and ctx.rstrip().endswith("z" * 400)
+
+
+def test_context_is_per_conversation(rig):
+    r = rig()
+    r.turn("secret topic of conversation a")
+    t = r.turn("hermes check")        # a new conversation
+    assert "context" not in t.data("escalate")[0]
+
+
+# -- the brain puts a screen up itself (2026-11-15) -------------------------------------------------------------------
+
+def test_a_screen_marker_becomes_a_screen_action_in_done_and_is_not_spoken(rig):
+    r = rig()
+    t = r.turn("showeq the elo formula")
+    assert t.names[-1] == "done"
+    spoken = "".join(t.deltas)
+    assert spoken.strip() == "Equation is on the screen." and "SCREEN" not in spoken and "[[" not in spoken
+    assert t.done["text"] == "Equation is on the screen."
+    assert t.done["actions"] == [{"type": "screen", "template": "answer", "data": {
+        "question": "Elo expected score", "answer": "E = 1 / (1 + 10^((Rb - Ra) / 400))\nRa and Rb are the ratings"}}]
+
+
+def test_a_list_screen(rig):
+    r = rig()
+    t = r.turn("showlist what to pack")
+    assert t.done["actions"] == [{"type": "screen", "template": "list", "data": {
+        "title": "Pack for the meet", "items": [{"text": "batteries"}, {"text": "spare servo"}, {"text": "zip ties"}]}}]
+
+
+def test_a_reply_that_is_only_a_screen_marker_still_says_something(rig):
+    r = rig()
+    t = r.turn("showonly")
+    assert t.names[-1] == "done" and t.done["text"] == "It is on the screen."
+    assert t.done["actions"][0]["data"] == {"question": "Formula", "answer": "a + b"}
+
+
+def test_screen_text_reaching_agent_os_is_clean(rig):
+    r = rig()
+    t = r.turn("showbad")
+    a = t.done["actions"]
+    assert len(a) == 1 and a[0]["template"] == "answer"
+    blob = json.dumps(a)
+    assert "<" not in blob and ">" not in blob and "http" not in blob
+
+
+def test_a_screen_turn_counts_as_history_for_a_later_escalation(rig):
+    r = rig()
+    a = r.turn("showeq the elo formula")
+    t = r.turn("hermes make it bigger", a.conversation)
+    assert t.data("escalate")[0]["context"] == "Arya: showeq the elo formula\nMira: Equation is on the screen."

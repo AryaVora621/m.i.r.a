@@ -24,6 +24,7 @@
 | brain.fast | deadline_s | float | 20 | 5..120 | s | live | deny |  |  | literal |
 | brain.fast | fail_reply | str | I lost my train of thought. | 1..200 chars | chars | live | deny |  |  | literal |
 | brain.fast | conversation_ttl | float | 180 | 30..1800 | s | live | deny |  |  | literal |
+| brain.fast | screens | bool | true |  |  | live | deny |  |  | literal |
 | brain.hermes | url | url | http://127.0.0.1:8642 |  |  | live | deny | MIRA_HERMES_URL | --hermes-url |  |
 | brain.hermes | key_file | path | (secret path) |  |  | live | deny | MIRA_HERMES_KEY_FILE | --hermes-key-file |  |
 | brain.hermes | session_ttl | float | 180 | 30..1800 | s | live | 60..600 step 60 |  | --session-ttl |  |
@@ -143,8 +144,11 @@
 | playback.miraaudio | envelope_step_s | float | 0.1 | 0.05..0.5 | s | live | deny |  |  | literal |
 | playback.miraaudio | follow_join_s | float | 1 | 0.1..5 | s | live | deny |  |  | literal |
 | playback.miraaudio | caption_shift_s | float | 0.15 | -0.5..1.5 | s | live | deny |  |  | literal |
+| playback.miraaudio | output_latency_s | float | 0.3 | 0..1.5 | s | live | deny |  |  | literal |
 | playback.miraaudio | gapless_chunks | bool | true |  |  | live | deny |  |  | literal |
 | playback.miraaudio | chunk_prestart_s | float | 0 | -0.3..0.3 | s | live | deny |  |  | literal |
+| playback.miraaudio | chunk_margin_s | float | 0.1 | 0..0.5 | s | live | deny |  |  | literal |
+| playback.miraaudio | chunk_first_serial | bool | true |  |  | live | deny |  |  | literal |
 | playback.miraaudio | night_window | time_window |  |  |  | live | deny |  |  | literal |
 | playback.miraaudio | night_gain | float | 0.5 | 0.1..1 | share | live | deny |  |  | literal |
 | reporter.agentos | url | url | http://127.0.0.1:3456/api/hooks/voice |  |  | live | deny | MIRA_VOICE_URL | --voice-url |  |

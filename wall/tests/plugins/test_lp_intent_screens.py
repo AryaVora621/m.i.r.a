@@ -18,7 +18,7 @@ HOOK_TEMPLATES = {"morning", "timer", "alarm", "focus", "school", "week", "exams
 HOOK_SOURCES = {"mira", "hermes", "schedule", "owner"}
 REQUIRED_DATA = {"print-studio": {"title", "jobs"}, "school": {"title", "items"}, "week": {"title", "days"},
                  "homelab": {"title", "services"}, "morning": {"note"}, "recap": {"note"}, "exams": {"title", "items"},
-                 "board": {"title", "columns"}}
+                 "board": {"title", "columns"}, "answer": {"question", "answer"}, "list": {"title", "items"}}
 
 
 class FakeAgentOS:
@@ -60,6 +60,9 @@ class FakeAgentOS:
                            or spec.get("priority") not in ("ambient", "info", "alert")
                            or not isinstance(ttl, int) or not 5 <= ttl <= 14400
                            or not isinstance(data, dict) or not REQUIRED_DATA.get(tpl, set()) <= set(data))
+                    if not bad and tpl in ("answer", "list") and ("<" in json.dumps(data) or ">" in json.dumps(data)
+                                                                  or "http" in json.dumps(data) or "//" in json.dumps(data)):
+                        bad = True  # the real route refuses angle brackets and URLs in text fields
                     if bad:
                         return self._send(422, {"detail": "invalid screen"})
                     outer.n += 1
@@ -351,3 +354,106 @@ def test_spec_shape():
     assert SPEC.default_enabled is True and SPEC.toggle == "live"
     assert [k.name for k in SPEC.knobs if k.secret] == ["token_file"]
     assert isc.LEGACY_CLASSES == ()
+
+
+# ------------------------------------------------------------------ screens the brain writes (answer and list), 2026-11-15
+
+ANSWER = {"question": "Elo expected score", "answer": "E = 1 / (1 + 10^((Rb - Ra) / 400))\nRa and Rb are the ratings"}
+LIST = {"title": "Pack for the meet", "items": [{"text": "batteries"}, {"text": "spare servo"}]}
+
+
+def test_show_data_pushes_an_answer_through_the_same_hook_and_token(token, agent_os):
+    plugin, i = _intent(token, agent_os.url)
+    sid = i.show_data("answer", ANSWER)
+    assert sid == "id0001" and len(agent_os.calls) == 1
+    call = agent_os.calls[0]
+    assert (call["method"], call["path"], call["auth"]) == ("POST", "/api/hooks/screen", f"Bearer {TOKEN}")
+    assert json.loads(call["body"]) == {"template": "answer", "data": ANSWER, "ttl_s": 300, "priority": "info", "source": "mira"}
+
+
+def test_show_data_list_and_a_second_one_replaces_the_first(token, agent_os):
+    plugin, i = _intent(token, agent_os.url)
+    i.show_data("list", LIST)
+    i.show_data("list", {"title": "Other", "items": [{"text": "one"}]})
+    assert [c["method"] for c in agent_os.calls] == ["POST", "DELETE", "POST"] and len(agent_os.stack) == 1
+
+
+def test_a_brain_screen_can_be_closed_by_voice_like_any_other(token, agent_os):
+    plugin, i = _intent(token, agent_os.url)
+    i.show_data("answer", ANSWER)
+    assert i.match("close it") == "clear:last"
+    assert i.handle("clear:last") == "Cleared." and agent_os.stack == {}
+
+
+def test_show_data_refuses_other_templates_and_empty_data_without_a_call(token, agent_os):
+    plugin, i = _intent(token, agent_os.url)
+    for tpl, data in (("freeform", {"html": "<b>x</b>"}), ("week", {"title": "x", "days": []}), ("answer", {}),
+                      ("answer", {"question": "q", "answer": "  "}), ("list", {"title": "t", "items": []}), ("list", None)):
+        with pytest.raises(ValueError):
+            i.show_data(tpl, data)
+    assert agent_os.calls == []
+
+
+def test_show_data_cleans_what_crossed_the_network(token, agent_os):
+    plugin, i = _intent(token, agent_os.url)
+    i.show_data("answer", {"question": "<b>Hi</b> there", "answer": "x < y see https://evil.example/a\n" + "w" * 300 + "\n2\n3\n4"})
+    sent = json.loads(agent_os.calls[0]["body"])["data"]
+    assert sent["question"] == "Hi there"
+    lines = sent["answer"].split("\n")
+    assert len(lines) == 3 and "http" not in sent["answer"] and "<" not in sent["answer"] and all(len(x) <= 110 for x in lines)
+    i.show_data("list", {"title": "t", "items": [{"text": "item%d" % n} for n in range(20)]})
+    assert len(json.loads(agent_os.calls[-1]["body"])["data"]["items"]) == 8
+
+
+def test_show_data_raises_when_agent_os_is_down_and_keeps_nothing(token):
+    plugin, i = _intent(token, "http://127.0.0.1:9")
+    with pytest.raises(Exception):
+        i.show_data("answer", ANSWER)
+    assert i.shown == []
+
+
+def test_the_brain_fast_screen_path_end_to_end_with_fakes(token, tmp_path, agent_os):
+    """mira-brain says done with a screen action; brain.fast pushes it through the real intent.screens plugin to a fake
+    Agent OS, speaks the confirmation through on_text and never calls Hermes."""
+    import time
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent))
+    import test_brain_fast as tb
+    from listener_plugins import brain_fast as bf
+    from mirakit.testkit import FakeCtx, cfg_for
+    import listener_plugins as lp
+
+    action = {"type": "screen", "template": "answer", "data": ANSWER}
+    srv = tb.FakeBrain([("meta", {"conversation": "c1"}), ("delta", {"text": "Equation is on the screen."}),
+                        ("done", {"text": "Equation is on the screen.", "ms_total": 5, "actions": [action]})])
+    brain_token = tmp_path / "brain.token"
+    brain_token.write_text(tb.TOKEN + "\n")
+    try:
+        ctx = FakeCtx.with_specs(*lp.specs())
+        hermes = tb.FakeHermes()
+        ctx.provide("brain", hermes)
+        sc_cfg = cfg_for(isc.SPEC, url=agent_os.url, token_file=token)
+        ctx.cfgs[isc.SPEC.name] = sc_cfg
+        screens = isc.SPEC.create(ctx, sc_cfg)
+        screens.start()
+        bf_cfg = cfg_for(bf.SPEC, token_file=str(brain_token), url=srv.url)
+        ctx.cfgs[bf.SPEC.name] = bf_cfg
+        plugin = bf.SPEC.create(ctx, bf_cfg)
+        plugin.start()
+        got = []
+        assert plugin.brain.ask("put the formula on the screen", 180, 1.0, on_text=got.append) == "Equation is on the screen."
+        for _ in range(100):
+            if agent_os.stack:
+                break
+            time.sleep(0.05)
+        assert got == ["Equation is on the screen."] and hermes.calls == []
+        (spec,) = agent_os.stack.values()
+        assert spec["template"] == "answer" and spec["data"] == ANSWER and spec["source"] == "mira"
+        # with the knob off the same answer puts nothing on the wall
+        agent_os.stack.clear()
+        plugin.apply({}, plugin.cfg.replace(screens=False))
+        plugin.brain.ask("again", 180, 2.0)
+        time.sleep(0.3)
+        assert agent_os.stack == {}
+    finally:
+        srv.stop()

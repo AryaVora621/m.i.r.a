@@ -16,6 +16,10 @@ from pool import Pool, PoolBusy
 CONFIRM = frozenset(("send", "send it", "yes send", "yes send it", "confirm"))
 CANCEL = frozenset(("cancel", "no", "dont send", "never mind", "nevermind"))
 ESCALATE_REASON = "needs tools or knowledge the fast brain does not have"
+HISTORY_EXCHANGES = 3     # exchanges of a conversation handed to Hermes with an escalation
+CONTEXT_CHARS = 1500      # cap of the escalate event's context field
+CONTEXT_LINE_CHARS = 500  # one said or answered line is cut to this before the cap is applied
+SCREEN_FALLBACK_SPEECH = "It is on the screen."
 
 
 class ClientGone(Exception):
@@ -38,13 +42,29 @@ def load_system_prompt(cfg):
     return "\n\n".join(parts)
 
 
+def history_text(history, cap=CONTEXT_CHARS):
+    """Plain text of the last exchanges for Hermes ("Arya: ..." and "Mira: ..." lines), oldest first, at most `cap`
+    characters: whole older lines are dropped first, so the most recent words always survive."""
+    lines = []
+    for said, reply in history:
+        lines.append("Arya: " + re.sub(r"\s+", " ", said).strip()[:CONTEXT_LINE_CHARS])
+        lines.append("Mira: " + re.sub(r"\s+", " ", reply).strip()[:CONTEXT_LINE_CHARS])
+    while lines and len("\n".join(lines)) > cap:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
 class Conversation:
     def __init__(self, cid):
         self.id = cid
         self.lock = threading.Lock()
         self.keymap = sess_mod.KeyMap()
         self.pending = None
+        self.history = []  # [(what Arya said, what Mira answered)], the last HISTORY_EXCHANGES answered turns
         self.last_used = time.time()
+
+    def remember(self, said, reply):
+        self.history = (self.history + [(said, reply)])[-HISTORY_EXCHANGES:]
 
 
 class Engine:
@@ -136,9 +156,10 @@ class Engine:
         if pend is not None and time.time() <= pend["expires"]:
             word = norm_reply(text)
             if word in CONFIRM:
-                return self._confirm(pend, t0, emit, rec)
+                return self._confirm(pend, t0, emit, rec, conv, text)
             if word in CANCEL:
                 rec["route"] = "cancel_send"
+                conv.remember(text, "Not sent.")
                 return self._say("Not sent.", t0, emit, rec, [])
         t1 = time.monotonic()
         msg = self.build_message(text, conv)
@@ -149,7 +170,7 @@ class Engine:
             except PoolBusy:
                 rec["route"] = "busy"
                 return emit("error", {"message": "busy"})
-            outcome = self._stream(proc, msg, conv, t0, emit, cancelled, rec)
+            outcome = self._stream(proc, msg, conv, t0, emit, cancelled, rec, text)
             if outcome != "retry":
                 return
             self.log.write(route="retry", conv=conv.id[:8])
@@ -182,7 +203,7 @@ class Engine:
         emit("delta", {"text": text})
         emit("done", {"text": text, "ms_first_token": rec["ms_first_token"], "ms_total": self._ms(t0), "actions": actions})
 
-    def _confirm(self, pend, t0, emit, rec):
+    def _confirm(self, pend, t0, emit, rec, conv=None, said=""):
         rec["route"] = "confirm"
         ack = self.cfg.get("send_ack_text") or ""
         if ack:
@@ -194,11 +215,13 @@ class Engine:
         actions = [{"type": "send", "title": pend["target"]["title"], "ok": ok}]
         if rec["ms_first_token"] is None:
             rec["ms_first_token"] = self._ms(t0)
+        if conv is not None:
+            conv.remember(said, reply)
         emit("delta", {"text": reply})
         emit("done", {"text": (ack + " " if ack else "") + reply, "ms_first_token": rec["ms_first_token"],
                       "ms_total": self._ms(t0), "actions": actions})
 
-    def _stream(self, proc, msg, conv, t0, emit, cancelled, rec):
+    def _stream(self, proc, msg, conv, t0, emit, cancelled, rec, said=""):
         """Run one user line on `proc`. Returns done, escalate, error or retry; raises ClientGone on a hang-up."""
         pool = self.pool
         filt = OutputFilter()
@@ -222,8 +245,12 @@ class Engine:
 
         def escalate():
             rec["route"] = "escalate"
+            data = {"reason": ESCALATE_REASON}
+            context = history_text(conv.history)
+            if context:  # Hermes never saw this conversation: the listener prepends it to the text it hands over
+                data["context"] = context
             try:
-                emit("escalate", {"reason": ESCALATE_REASON})
+                emit("escalate", data)
             except ClientGone:
                 pass
             # The reply is a few tokens: let it finish so the process stays warm instead of killing it.
@@ -278,13 +305,13 @@ class Engine:
                             assistant_text.append(blk.get("text") or "")
                 elif kind == "result":
                     return self._finish(proc, ev, filt, spoken, assistant_text, state, conv, t0, emit, rec, push,
-                                        escalate)
+                                        escalate, said)
         except ClientGone:
             rec["route"] = "cancel"
             pool.discard(proc)
             raise
 
-    def _finish(self, proc, ev, filt, spoken, assistant_text, state, conv, t0, emit, rec, push, escalate):
+    def _finish(self, proc, ev, filt, spoken, assistant_text, state, conv, t0, emit, rec, push, escalate, said=""):
         pool = self.pool
         usage = ev.get("usage") or {}
         try:
@@ -315,13 +342,19 @@ class Engine:
             else:
                 self.log.write(route="send_unresolved", conv=conv.id[:8], key=key[:8])
         pool.release(proc)
+        actions = filt.screens[:1]  # one screen per turn
+        if actions and not "".join(spoken).strip():
+            push([SCREEN_FALLBACK_SPEECH])  # the model sent only the marker: say something short
         full = "".join(spoken).strip()
         if not full:
             rec["route"] = "error"
             emit("error", {"message": "empty reply"})
             return "error"
+        if actions:
+            rec["screen"] = actions[0]["template"]
+        conv.remember(said, full)
         try:
-            emit("done", {"text": full, "ms_first_token": state["first"], "ms_total": self._ms(t0), "actions": []})
+            emit("done", {"text": full, "ms_first_token": state["first"], "ms_total": self._ms(t0), "actions": actions})
         except ClientGone:
             rec["hung_up_at_end"] = True  # the process is idle and healthy again: keep it
         return "done"

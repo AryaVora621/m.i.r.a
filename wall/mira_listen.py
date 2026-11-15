@@ -36,7 +36,7 @@ from listener_plugins.playback_miraaudio import wav_envelope
 from listener_plugins.reporter_agentos import VoiceReporter
 from listener_plugins.source_pipewire import PwSource
 from listener_plugins.source_wav import WavSource
-from listener_plugins.speaking import Speaker, StreamSplitter, caption_schedule, limit_sentences, wav_seconds
+from listener_plugins.speaking import ChunkTiming, Speaker, StreamSplitter, caption_schedule, limit_sentences, wav_seconds
 from listener_plugins.speech_link import Speech, SpeechOffline
 from listener_plugins.tts_remote import clean_for_speech, speech_chunks
 from listener_plugins.wake_kws import build_kws
@@ -352,8 +352,11 @@ class Listener:
 
     def _speaker(self, t, full_text=None):
         pb = self.playback
+        timing = getattr(pb, "chunk_timing", None)
         return Speaker(self, t, caption_sync=self._lc.caption_sync, gapless=bool(getattr(pb, "gapless_chunks", False)),
-                       prestart_s=float(getattr(pb, "chunk_prestart_s", 0.0) or 0.0), full_text=full_text)
+                       prestart_s=float(getattr(pb, "chunk_prestart_s", 0.0) or 0.0), full_text=full_text,
+                       timing=timing if isinstance(timing, ChunkTiming) else None,
+                       first_serial=bool(getattr(pb, "chunk_first_serial", True)))
 
     def say(self, text, turn=None):
         """TTS the text (pipelined per chunk) and play it ducked. Raises SpeechOffline. A cancelled `turn` stops at the

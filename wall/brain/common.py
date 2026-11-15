@@ -17,6 +17,9 @@ DEFAULTS = {
     "token_file": "~/.config/mira-brain/token",
     "claude_bin": "~/.local/share/claude-remote/claude",
     "model": "haiku",
+    # `claude --effort`: haiku thinks before most non-trivial answers by default (3.5 to 5 s to the first word, measured
+    # 2026-11-15 over 10 turns); "low" made the median 1.2 to 1.4 s with the same answers. "" leaves the CLI default.
+    "effort": "low",
     "prompt_file": "prompt.md",
     "persona_file": "../MIRA_WALL_IDENTITY.md",
     "state_dir": "~/.local/state/mira-brain/cwd",
@@ -48,6 +51,9 @@ PATH_KEYS = ("token_file", "claude_bin", "prompt_file", "persona_file", "state_d
 # subscription login, not whatever the launching shell happened to export.
 DROP_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_")
 DROP_ENV_NAMES = ("CLAUDECODE",)
+
+
+EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
 
 
 class ConfigError(Exception):
@@ -102,6 +108,8 @@ def load_config(path=None, overrides=None):
         raise ConfigError("bind must list at least one address")
     if not isinstance(cfg["port"], int) or not 0 <= cfg["port"] <= 65535:
         raise ConfigError("port must be 0..65535")
+    if cfg["effort"] not in EFFORTS:
+        raise ConfigError("effort must be one of: %s" % ", ".join(repr(e) for e in EFFORTS))
     if cfg["relay_cmd"] is not None and (not isinstance(cfg["relay_cmd"], list) or not cfg["relay_cmd"]):
         raise ConfigError("relay_cmd must be null or a non-empty argv list")
     return cfg

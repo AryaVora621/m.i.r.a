@@ -4,6 +4,7 @@
   "token_file": "~/.config/mira-brain/token",
   "claude_bin": "~/.local/share/claude-remote/claude",
   "model": "haiku",
+  "effort": "low",
   "prompt_file": "prompt.md",
   "persona_file": "../MIRA_WALL_IDENTITY.md",
   "state_dir": "~/.local/state/mira-brain/cwd",

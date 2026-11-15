@@ -304,3 +304,117 @@ def test_speaker_guarded_chunk_sets_the_turn_flag():
     s.end()
     s.wait()
     assert t.guarded
+
+
+# -- two clips never play at once (2026-11-15: she spoke over herself on the Bluetooth speaker) -------------------------
+
+class LagLis(FakeLis):
+    """A player whose sound starts `starts[i]` seconds after it is launched (the first one is slow: the Bluetooth sink
+    wakes up, later ones find it awake) and then lasts the clip's length. Records when each clip was audible."""
+
+    def __init__(self, starts, play_s=0.4, **kw):
+        super().__init__(play_s=play_s, **kw)
+        self.starts, self.spans, self.k = list(starts), [], 0
+        self._klock = threading.Lock()
+        self.alive, self.peak_alive = 0, 0
+
+    def _say_file(self, path, wav_bytes, text=None, turn=None):
+        with self._klock:
+            i, self.k = self.k, self.k + 1
+            self.alive += 1
+            self.peak_alive = max(self.peak_alive, self.alive)
+        self.log.append((self.now(), "play", text))
+        time.sleep(self.starts[min(i, len(self.starts) - 1)])
+        a = time.monotonic()
+        time.sleep(self.play_s)
+        self.spans.append((text, a, time.monotonic()))
+        with self._klock:
+            self.alive -= 1
+
+
+def _overlaps(spans):
+    spans = sorted(spans, key=lambda s: s[1])
+    return [round(prev[2] - nxt[1], 3) for prev, nxt in zip(spans, spans[1:])]
+
+
+def test_gapless_never_plays_two_clips_at_once_when_the_first_player_starts_late():
+    # The old hand-off launched clip two one clip length after clip one was launched, assuming both start alike. The first
+    # one wakes the speaker (0.6 s here), the second finds it awake (0.1 s), so the second began 0.5 s before the first ended.
+    lis, t = LagLis(starts=[0.6, 0.1, 0.1]), FakeTurn()
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0)
+    for c in ("One.", "Two.", "Three."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    assert [x[0] for x in sorted(lis.spans, key=lambda x: x[1])] == ["One.", "Two.", "Three."]
+    gaps = [-o for o in _overlaps(lis.spans)]
+    assert all(g >= -0.03 for g in gaps), gaps          # no clip starts before the one ahead of it has ended
+    assert all(g <= 0.35 for g in gaps), gaps           # and the pauses stay short
+
+
+def test_gapless_keeps_a_later_boundary_short_when_the_players_start_alike():
+    lis, t = LagLis(starts=[0.1], play_s=0.5), FakeTurn()
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0)
+    for c in ("One.", "Two.", "Three."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    gaps = [-o for o in _overlaps(lis.spans)]
+    assert all(-0.03 <= g <= 0.3 for g in gaps), gaps
+
+
+def test_never_more_than_two_players_alive_at_once():
+    lis, t = LagLis(starts=[0.5, 0.05, 0.05, 0.05], play_s=0.1), FakeTurn()
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0)
+    for c in ("One.", "Two.", "Three.", "Four."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    assert lis.peak_alive <= 2
+
+
+def test_an_overlap_that_does_happen_widens_the_next_replys_margin():
+    timing = sp.ChunkTiming(margin_s=0.0)
+    lis, t = LagLis(starts=[0.1, 0.45, 0.1], play_s=0.3), FakeTurn()   # the second player is late: the timed hand-off to the third overlaps it
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0, timing=timing)
+    for c in ("One.", "Two.", "Three."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    assert timing.extra_s > 0.0 and timing.margin() > 0.0
+
+
+def test_a_clip_of_unknown_length_waits_for_the_players_real_end():
+    lis, t = LagLis(starts=[0.1, 0.4, 0.1], play_s=0.3), FakeTurn()
+    lis.make = lambda text, pin=False: b"not a wav"          # wav_seconds says 0: the hand-off cannot be timed
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0)
+    for c in ("One.", "Two.", "Three."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    assert all(o <= 0.03 for o in _overlaps(lis.spans)), _overlaps(lis.spans)
+
+
+def test_chunk_timing_learns_from_an_overlap_and_forgets_it_after_clean_boundaries():
+    tm = sp.ChunkTiming(margin_s=0.1)
+    assert tm.margin() == pytest.approx(0.1)
+    tm.note(0.3)
+    assert tm.margin() == pytest.approx(0.4)
+    tm.note(-0.1)                               # a clean boundary gives a quarter back
+    assert tm.margin() == pytest.approx(0.1 + 0.3 * 0.75)
+    for _ in range(40):
+        tm.note(-0.1)
+    assert tm.margin() == pytest.approx(0.1) and tm.extra_s == 0.0
+    tm.note(5.0)
+    assert tm.extra_s == sp.MAX_EXTRA_S          # capped
+
+
+def test_first_serial_off_restores_the_timed_first_boundary():
+    lis, t = LagLis(starts=[0.1], play_s=0.5), FakeTurn()
+    s = _speaker(lis, t, gapless=True, prestart_s=0.0, first_serial=False)
+    s.feed("One.")
+    s.feed("Two.")
+    s.end()
+    s.wait()
+    play_at = {e[2]: e[0] for e in lis.log if e[1] == "play"}
+    assert 0.45 <= play_at["Two."] - play_at["One."] <= 0.7    # one clip length plus the margin, not after the player's end (0.6)

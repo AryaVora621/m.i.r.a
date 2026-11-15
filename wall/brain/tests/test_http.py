@@ -21,8 +21,10 @@ def test_auth_refused_without_or_with_a_wrong_token(rig):
 
 def test_health(rig):
     r = rig()
-    import time
-    time.sleep(0.4)
+    from conftest import wait_for
+    # The version is read on a thread that runs the fake claude (a Python start, slow on the Mac mini): wait for it instead of
+    # a fixed sleep, which made this test fail whenever the machine was busy.
+    wait_for(lambda: json.loads(r.get("/health")[1])["claude_version"] != "unknown" and json.loads(r.get("/health")[1])["warm"] >= 1, 10.0)
     status, body = r.get("/health")
     h = json.loads(body)
     assert status == 200 and h["ok"] is True and h["model"] == "haiku"

@@ -129,9 +129,12 @@ class Pool:
     # -- lifecycle -------------------------------------------------------------------------------------------------
     def argv(self):
         c = self.cfg
+        # --effort is the one setting the CLI honours for haiku's thinking: MAX_THINKING_TOKENS=0, --max-thinking-tokens 0,
+        # --thinking disabled, CLAUDE_CODE_DISABLE_THINKING and alwaysThinkingEnabled=false all still thought (measured).
+        effort = ["--effort", c["effort"]] if c.get("effort") else []
         return bin_argv(c["claude_bin"]) + [
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--model", c["model"], "--system-prompt", self.system_prompt,
+            "--include-partial-messages", "--model", c["model"], *effort, "--system-prompt", self.system_prompt,
             "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"]
 
     def _spawn(self):

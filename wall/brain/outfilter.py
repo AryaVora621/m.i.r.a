@@ -1,15 +1,20 @@
 """Streaming filter between the model's text and Mira's mouth.
 
 Turns the raw text_delta pieces into speech pieces: decides within the first few characters whether the reply is the
-`[[HERMES]]` escalation marker, removes `[[SEND <key>|<text>]]` lines (recorded, never spoken), removes any other stray
-`[[...]]` marker, and replaces em and en dashes. Pure logic, no I/O.
+`[[HERMES]]` escalation marker, removes `[[SEND <key>|<text>]]` lines (recorded, never spoken), turns
+`[[SCREEN answer|title|lines]]` and `[[SCREEN list|title|items]]` into a screen action for the wall (recorded, never
+spoken), removes any other stray `[[...]]` marker, and replaces em and en dashes. Pure logic, no I/O.
 """
 
 import re
 
 HERMES_MARKER = "[[HERMES]]"
 SEND_RE = re.compile(r"^SEND\s+(\S+?)\s*\|\s*(.*)$", re.S)
-DASH_RE = re.compile(r"\s*[–—]\s*")
+DASH_RE = re.compile("\\s*[\u2013\u2014]\\s*")
+SCREEN_RE = re.compile(r"^SCREEN\s+(answer|list)\s*\|([^|]*)\|(.*)$", re.S | re.I)
+# Agent OS's answer and list templates refuse angle brackets and URLs and cap every string; these caps are tighter.
+SCREEN_TITLE_CHARS, SCREEN_LINE_CHARS, ANSWER_LINES, LIST_ITEMS = 80, 110, 3, 8
+URL_RE = re.compile(r"(?:https?:|//)\S*", re.I)
 MAX_HELD = 600  # an opened `[[` that never closes is flushed (without the brackets) after this many characters
 
 
@@ -20,6 +25,28 @@ def clean_speech(s):
     return s
 
 
+def _screen_text(s, cap):
+    """One screen string: no angle brackets or addresses (the hook route refuses them), dashes as commas, capped."""
+    s = URL_RE.sub(" ", re.sub(r"</?[a-zA-Z][^<>]*>", " ", s).replace("<", " ").replace(">", " "))
+    s = DASH_RE.sub(", ", s).replace("*", "").replace("`", "")
+    return re.sub(r"\s+", " ", s).strip()[:cap].strip()
+
+
+def screen_action(kind, title, body):
+    """The done event's screen action for a SCREEN marker, shaped as Agent OS's answer and list templates take it, or
+    None when there is nothing to show. answer: question is the title, answer is up to three short lines (one per line
+    of text); list: up to eight items."""
+    kind = kind.lower()
+    parts = [_screen_text(x, SCREEN_LINE_CHARS) for x in re.split(r"[;\n]", body)]
+    parts = [x for x in parts if x]
+    if not parts:
+        return None
+    title = _screen_text(title, SCREEN_TITLE_CHARS) or ("Answer" if kind == "answer" else "List")
+    if kind == "answer":
+        return {"type": "screen", "template": "answer", "data": {"question": title, "answer": "\n".join(parts[:ANSWER_LINES])}}
+    return {"type": "screen", "template": "list", "data": {"title": title, "items": [{"text": x} for x in parts[:LIST_ITEMS]]}}
+
+
 class OutputFilter:
     def __init__(self):
         self.head = ""
@@ -27,6 +54,7 @@ class OutputFilter:
         self.escalate = False
         self.buf = ""
         self.sends = []  # [(session_key, text)]
+        self.screens = []  # screen actions from [[SCREEN ...]] markers, in order
         self.dropped = 0  # markers removed that were not SEND or HERMES
         self.started = False
 
@@ -101,6 +129,11 @@ class OutputFilter:
         m = SEND_RE.match(inner.strip())
         if m:
             self.sends.append((m.group(1), m.group(2).strip()))
+            return
+        m = SCREEN_RE.match(inner.strip())
+        action = screen_action(m.group(1), m.group(2), m.group(3)) if m else None
+        if action:
+            self.screens.append(action)
         else:
             self.dropped += 1
 

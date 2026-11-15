@@ -462,3 +462,116 @@ def test_the_example_config_carries_brain_fast_disabled_with_the_spec_defaults()
     defaults = {k.name: k.default for k in bf.SPEC.knobs}
     assert row["config"] == defaults
     assert "$comment" in row
+
+
+# ------------------------------------------------------------------------------------------------ the context handoff (2026-11-15)
+
+CONTEXT = "Arya: how is elo calculated\nMira: Your rating moves with the gap."
+
+
+def test_escalate_with_context_hands_hermes_the_recent_conversation_first(brain, token):
+    srv = brain([("meta", {"conversation": "c1"}), ("escalate", {"reason": "tools", "context": CONTEXT})])
+    fb, hermes = fast(srv.url, token)
+    cancel = threading.Event()
+    assert fb.ask("put the equation on the screen", 180, 7.0, cancel=cancel) == "Hermes has it."
+    c = hermes.calls[0]
+    assert c["text"] == f"Recent conversation:\n{CONTEXT}\nNow Arya says: put the equation on the screen"
+    assert (c["ttl"], c["now"]) == (180, 7.0) and c["cancel"] is cancel
+
+
+def test_escalate_without_context_hands_hermes_the_text_unchanged(brain, token):
+    srv = brain([("meta", {"conversation": "c1"}), ("escalate", {"reason": "tools"})])
+    fb, hermes = fast(srv.url, token)
+    fb.ask("check my printers", 180, 1.0)
+    assert hermes.calls[0]["text"] == "check my printers"
+    srv2 = brain([("meta", {"conversation": "c1"}), ("escalate", {"reason": "tools", "context": "  "})])
+    fb2, hermes2 = fast(srv2.url, token)
+    fb2.ask("check my printers", 180, 1.0)
+    assert hermes2.calls[0]["text"] == "check my printers"
+
+
+def test_the_context_is_capped_and_keeps_its_most_recent_end(brain, token):
+    long = "Arya: " + "old " * 600 + "\nMira: the newest words"
+    srv = brain([("meta", {"conversation": "c1"}), ("escalate", {"reason": "tools", "context": long})])
+    fb, hermes = fast(srv.url, token)
+    fb.ask("now", 180, 1.0)
+    sent = hermes.calls[0]["text"]
+    assert len(sent) < 1500 + 80 and "the newest words" in sent and sent.endswith("Now Arya says: now")
+
+
+def test_an_error_or_a_timeout_never_adds_context(brain, token):
+    srv = brain([("meta", {"conversation": "c1"}), ("error", {"message": "boom", "context": CONTEXT})])
+    fb, hermes = fast(srv.url, token)
+    fb.ask("check my printers", 180, 1.0)
+    assert hermes.calls[0]["text"] == "check my printers"
+
+
+def test_screen_actions_are_handed_to_the_screens_hook_on_their_own_thread(brain, token):
+    pushed, gate = [], threading.Event()
+
+    def screens(template, data):
+        gate.wait(2)          # a slow Agent OS must not hold the answer
+        pushed.append((template, data))
+
+    action = {"type": "screen", "template": "list", "data": {"title": "T", "items": [{"text": "a"}]}}
+    other = {"type": "send", "title": "x", "ok": True}
+    junk = {"type": "screen", "template": "freeform", "data": {"html": "x"}}
+    script = ANSWER[:-1] + [("done", {"text": "It is three o'clock.", "ms_total": 5, "actions": [other, junk, action]})]
+    srv = brain(script)
+    fb, _ = fast(srv.url, token, screens=screens)
+    t0 = time.monotonic()
+    assert fb.ask("what time is it", 180, 1.0) == "It is three o'clock."
+    assert time.monotonic() - t0 < 1.5 and pushed == []
+    gate.set()
+    for _ in range(100):
+        if pushed:
+            break
+        time.sleep(0.02)
+    assert pushed == [("list", action["data"])]       # only the allowed template, once
+
+
+def test_a_failing_screens_hook_costs_a_log_line_not_the_answer(brain, token, capsys):
+    def screens(template, data):
+        raise RuntimeError("intent.screens is off")
+
+    action = {"type": "screen", "template": "answer", "data": {"question": "q", "answer": "a"}}
+    srv = brain(ANSWER[:-1] + [("done", {"text": "Done.", "ms_total": 5, "actions": [action]})])
+    fb, _ = fast(srv.url, token, screens=screens)
+    assert fb.ask("show it", 180, 1.0) == "Done."
+    for _ in range(100):
+        if "screen answer failed" in capsys.readouterr().err:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("no failure line")
+
+
+# ------------------------------------------------------------------------------------------------ first audio follows the first sentence
+
+def test_the_first_sentence_reaches_the_speaker_while_the_brain_is_still_writing(brain, token):
+    """brain.fast feeds each delta to on_text as it arrives and the loop's splitter hands the speaker whole sentences, so
+    synthesis can begin at the first sentence, not after the whole reply (measured on the Pi: first audio came 1.5 to 2.2 s
+    after the text, almost all of it the speech server's synthesis, not waiting for the end of the answer)."""
+    from listener_plugins.speaking import StreamSplitter
+
+    fed = []
+
+    class Speaker:
+        def feed(self, chunk):
+            fed.append((time.monotonic(), chunk))
+
+        def end(self):
+            pass
+
+    streamed = ml._Streamed(Speaker(), StreamSplitter(first_chars=90, max_sentences=2))
+    script = [("meta", {"conversation": "c1"}), ("delta", {"text": "Your rating shifts by "}),
+              ("delta", {"text": "a fixed factor. "}), ("delta", {"text": "Then it"}), ("sleep", 0.6),
+              ("delta", {"text": " settles."}),
+              ("done", {"text": "Your rating shifts by a fixed factor. Then it settles.", "ms_total": 700, "actions": []})]
+    srv = brain(script)
+    fb, _ = fast(srv.url, token)
+    t0 = time.monotonic()
+    fb.ask("how is elo calculated", 180, 1.0, on_text=streamed.on_text)
+    total = time.monotonic() - t0
+    assert fed and fed[0][1] == "Your rating shifts by a fixed factor."
+    assert fed[0][0] - t0 < 0.4 and total > 0.55    # spoken a good half second before the answer was complete

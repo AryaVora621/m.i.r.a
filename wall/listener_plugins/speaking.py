@@ -6,7 +6,7 @@ Helper module, not a plugin (no SPEC). Three parts:
 - caption groups: the reply cut into three-word groups with the time each one is due inside one audio chunk, so the
   wall's caption can be posted on the playback clock instead of an estimate on the page;
 - Speaker: the pipeline (synthesis ahead of playback, the duck started with the first synthesis, the next chunk's
-  player launched just before the current one ends).
+  player launched just before the current one ends, never while it is still sounding: see ChunkTiming).
 """
 
 import queue
@@ -237,6 +237,48 @@ def wav_seconds(wav):
 
 # -- the pipeline --------------------------------------------------------------------------------------------------
 
+OVERLAP_LOG_S = 0.05   # two clips that sounded together for longer than this are journalled
+MAX_EXTRA_S = 0.8      # the most the learned margin may add
+
+
+class ChunkTiming:
+    """The hand-off margin between two chunk players, shared by every Speaker of the listener.
+
+    A timed hand-off (launch the next player one clip length after this one was launched) is only seamless when both
+    players take the same time to start. They do not always: the Bluetooth sink wakes up for the first clip of a reply
+    and is awake for the rest, so a late first player used to be overtaken by the second. `margin_s` is the safety
+    margin on every timed hand-off; when a finished reply shows two clips that did sound together, the overlap is added
+    to `extra_s` (up to MAX_EXTRA_S) so the next reply leaves that much more room, and each clean boundary gives a
+    quarter of it back."""
+
+    def __init__(self, margin_s=0.1):
+        self.margin_s = margin_s
+        self.extra_s = 0.0
+        self.lock = threading.Lock()
+
+    def margin(self):
+        with self.lock:
+            return max(0.0, self.margin_s + self.extra_s)
+
+    def note(self, overlap_s):
+        """One timed boundary's measured overlap in seconds (negative is the pause between the clips)."""
+        with self.lock:
+            if overlap_s > 0.02:
+                self.extra_s = min(MAX_EXTRA_S, self.extra_s + overlap_s)
+            else:
+                self.extra_s = self.extra_s * 0.75 if self.extra_s > 0.01 else 0.0
+
+
+class _Player:
+    """One chunk's player: its clip length, when it was launched and (once the player returned) when it ended."""
+
+    __slots__ = ("text", "dur", "launched", "ended", "thread")
+
+    def __init__(self, text, dur):
+        self.text, self.dur = text, dur
+        self.launched = self.ended = self.thread = None
+
+
 class Speaker:
     """Speaks chunks as they are fed. `lis` is the facade (tts, playback, rep, src, _audio, _unduck, _guarded, _mark,
     _heard), `t` the turn. feed() is thread-safe and never blocks on speech; end() says nothing more is coming;
@@ -246,9 +288,12 @@ class Speaker:
     Threads: synthesis (one chunk ahead of playback, so chunk N+1 is made while N plays), the duck (started with the
     first synthesis so it is done by the time the first audio is, not a serial step after it), and playback."""
 
-    def __init__(self, lis, t, caption_sync=True, gapless=False, prestart_s=0.0, full_text=None):
+    def __init__(self, lis, t, caption_sync=True, gapless=False, prestart_s=0.0, full_text=None, timing=None,
+                 first_serial=True):
         self.lis, self.t, self.caption_sync = lis, t, caption_sync
         self.gapless, self.prestart_s = gapless, prestart_s
+        self.timing = timing if timing is not None else ChunkTiming()
+        self.first_serial = first_serial  # the hand-off after the first clip waits for that player to really end
         self.full_text = full_text  # with caption_sync off: the caption is this, posted once when the voice starts
         self.inq, self.outq = queue.Queue(), queue.Queue()
         self.err = None
@@ -312,7 +357,7 @@ class Speaker:
     # -- playback
     def _play_main(self):
         lis, t = self.lis, self.t
-        threads = []
+        players = []
         try:
             while True:
                 item = lis._next_wav(self.outq, t)
@@ -336,34 +381,70 @@ class Speaker:
                     lis.rep.update("speaking", lis._heard, ch, fast=True)  # a streamed answer has no whole text yet
                 if lis._guarded(ch):
                     t.guarded = True
+                if len(players) >= 2:
+                    # At most two players exist at once: the one two back has really ended before another is launched.
+                    self._wait_ended(players[-2])
+                    if not t.live:
+                        break
                 self.spoken.append(ch)
-                th = threading.Thread(target=self._play_one, args=(ch, wav), daemon=True, name="mira-say")
-                started = time.monotonic()
-                th.start()
-                threads.append(th)
-                if self.gapless:
-                    # Launch the next chunk's player one clip length after this one was launched: both pay the same
-                    # start-up (about 0.3 s from `mira-audio say` to sound), so the second one's sound begins as the first
-                    # one's ends, instead of a pause after every chunk.
-                    hold = max(0.0, wav_seconds(wav) - self.prestart_s)
-                    while th.is_alive() and time.monotonic() - started < hold and t.live:
-                        th.join(0.02)
-                else:
-                    th.join()
+                p = _Player(ch, wav_seconds(wav))
+                p.thread = threading.Thread(target=self._play_one, args=(ch, wav, p), daemon=True, name="mira-say")
+                p.launched = time.monotonic()
+                p.thread.start()
+                players.append(p)
+                self._hand_off(players)
         finally:
-            for th in threads:
-                th.join(timeout=60)
+            for p in players:
+                p.thread.join(timeout=60)
+            self._learn(players)
             lis._unduck(t)
 
-    def _play_one(self, ch, wav):
+    def _wait_ended(self, p):
+        while p.thread.is_alive() and self.t.live:
+            p.thread.join(0.02)
+
+    def _hand_off(self, players):
+        """Block until the next chunk's player may be launched.
+
+        The next clip must never start sounding while this one still does. The only certain signal is the player's own
+        end, so that is what is waited for when it matters: after the first clip (the speaker may need to wake up, so its
+        player starts slower than later ones), and for a clip whose length is unknown. For the others gapless mode
+        launches one clip length after this player was launched, plus a safety margin (ChunkTiming), or as soon as the
+        player has ended if that comes first; both players then pay the same start-up, so the second one's sound begins
+        as the first one's ends."""
+        p, t = players[-1], self.t
+        timed = self.gapless and p.dur > 0 and not (self.first_serial and len(players) == 1)
+        deadline = p.launched + max(0.0, p.dur - self.prestart_s) + self.timing.margin() if timed else None
+        while p.thread.is_alive() and t.live and (deadline is None or time.monotonic() < deadline):
+            p.thread.join(0.02)
+
+    def _learn(self, players):
+        """Journal and learn from the clips that sounded together: a clip's sound began as its player ended minus its
+        length, so it began before the clip ahead of it ended when `prev.ended` is later than that."""
+        if not self.t.live:
+            return
+        for i, (prev, nxt) in enumerate(zip(players, players[1:]), start=1):
+            if prev.ended is None or nxt.ended is None or nxt.dur <= 0:
+                continue
+            overlap = prev.ended - (nxt.ended - nxt.dur)
+            if overlap > OVERLAP_LOG_S:
+                log(f"chunk overlap {int(overlap * 1000)} ms at boundary {i}")
+            if i >= 2:  # the first boundary waits for the real end, so it says nothing about the timed hand-off
+                self.timing.note(overlap)
+
+    def _play_one(self, ch, wav, rec=None):
         import os
         import tempfile
         lis = self.lis
+        if not self.t.live:
+            return  # cancelled between the launch decision and here: no sound after a barge-in
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             f.write(wav)
         try:
             lis._say_file(f.name, wav, ch if self.caption_sync else None, self.t)
         finally:
+            if rec is not None:
+                rec.ended = time.monotonic()
             try:
                 os.unlink(f.name)
             except OSError:

@@ -39,6 +39,7 @@ def test_env_argv_and_cwd_of_the_child(rig, monkeypatch):
     assert after("--input-format") == "stream-json" and after("--output-format") == "stream-json"
     assert "--verbose" in a and "--include-partial-messages" in a
     assert after("--model") == "haiku"
+    assert after("--effort") == "low"           # haiku thinks for seconds by default; low is the shipped default
     prompt = after("--system-prompt")
     assert "You are Mira" in prompt and "[[HERMES]]" in prompt and "[[SEND <session_key>|" in prompt
     assert after("--tools") == "" and "--strict-mcp-config" in a
@@ -145,3 +146,19 @@ def test_bound_processes_are_capped_and_the_oldest_idle_one_is_evicted(rig):
     assert r.pool.stats()["bound"] == 2
     assert a.conversation not in r.pool.bound
     assert wait_for(lambda: pid_dead(turn_pids(r)[0]), 3)
+
+
+@pytest.mark.parametrize("effort,flag", [("", None), ("medium", "medium"), ("low", "low")])
+def test_effort_is_a_knob_and_empty_leaves_the_cli_default(rig, effort, flag):
+    r = rig(effort=effort)
+    assert wait_for(lambda: r.fake("start"))
+    a = r.fake("start")[0]["argv"]
+    assert (a[a.index("--effort") + 1] if "--effort" in a else None) == flag
+
+
+def test_a_bad_effort_is_a_config_error():
+    from common import ConfigError, load_config
+    with pytest.raises(ConfigError):
+        load_config(None, {"effort": "fastest"})
+    assert load_config(None, {"effort": "high"})["effort"] == "high"
+    assert load_config(None)["effort"] == "low"

@@ -64,6 +64,10 @@ DEFAULT_REPLIES = {"print-studio": "Printers are up.", "school": "School is up."
                    "homelab": "Homelab is up.", "morning": "Brief is up.", "recap": "Recap is up.",
                    "exams": "Exams are up.", "board": "Board is up.", "cleared": "Cleared."}
 REPLY_KEYS = tuple(DEFAULT_REPLIES)
+# The two generic templates mira-brain may fill itself (brain.fast hands them over through show_data). Same limits as the
+# hook route: no angle brackets, no addresses, and every string capped well under Agent OS's own caps.
+DATA_TEMPLATES = ("answer", "list")
+DATA_TITLE_CHARS, DATA_LINE_CHARS, DATA_ANSWER_LINES, DATA_LIST_ITEMS = 80, 110, 3, 8
 MAX_REPLY_WORDS = 5  # the persona's rule for these confirmations
 
 _LEAD = r"(?:(?:hey |hi |ok |okay )?(?:mira )?)?(?:(?:please|can you|could you|would you|will you|i want|i would like|lets|let us|go ahead and) )*"
@@ -124,6 +128,32 @@ _FUZZY_MIN = 0.86       # similarity a heard word needs to count as a screen's n
 _FUZZY_GAP = 0.08       # and how far it must lead the next screen, or the request goes to Hermes
 _FUZZY_MAX_WORDS = 3
 _FUZZY_MIN_CHARS = 4     # shorter words are too easy to hit by accident
+
+
+def _safe_text(value, cap):
+    t = re.sub(r"</?[a-zA-Z][^<>]*>", " ", str(value)).replace("<", " ").replace(">", " ")
+    t = re.sub(r"(?:https?:|//)\S*", " ", t, flags=re.I)
+    return re.sub(r"[ \t\r\f\v]+", " ", t).strip()[:cap].strip()
+
+
+def clean_screen_data(template, data):
+    """The data of an answer or list screen as the hook route takes it, made safe and capped, or None when there is
+    nothing to show. The brain already cleans it; this is the listener's own check of what crossed the network."""
+    if template not in DATA_TEMPLATES or not isinstance(data, dict):
+        return None
+    if template == "answer":
+        lines = [_safe_text(x, DATA_LINE_CHARS) for x in str(data.get("answer") or "").split("\n")]
+        lines = [x for x in lines if x][:DATA_ANSWER_LINES]
+        if not lines:
+            return None
+        return {"question": _safe_text(data.get("question") or "Answer", DATA_TITLE_CHARS) or "Answer",
+                "answer": "\n".join(lines)}
+    raw = data.get("items") if isinstance(data.get("items"), list) else []
+    items = [_safe_text(x.get("text") if isinstance(x, dict) else x, DATA_LINE_CHARS) for x in raw]
+    items = [{"text": x} for x in items if x][:DATA_LIST_ITEMS]
+    if not items:
+        return None
+    return {"title": _safe_text(data.get("title") or "List", DATA_TITLE_CHARS) or "List", "items": items}
 
 
 def normalize(text):
@@ -207,7 +237,10 @@ class ScreenClient:
         return out
 
     def push(self, template, minutes):
-        out = self._call("POST", "/api/hooks/screen", {"template": template, "data": dict(SAMPLES[template]),
+        return self.push_data(template, dict(SAMPLES[template]), minutes)
+
+    def push_data(self, template, data, minutes):
+        out = self._call("POST", "/api/hooks/screen", {"template": template, "data": data,
                                                        "ttl_s": int(minutes * 60), "priority": "info", "source": "mira"})
         sid = out.get("id")
         if not isinstance(sid, str) or not sid or len(sid) > MAX_ID_CHARS or not re.fullmatch(r"[0-9a-zA-Z_-]+", sid):
@@ -265,6 +298,24 @@ class ScreensIntent:
         sid = self.client.push(template, self.minutes)
         self.shown.append((sid, template, self.clock() + self.minutes * 60))
         return self.replies[template]
+
+    def show_data(self, template, data):
+        """Put a screen whose data mira-brain wrote (an answer or a list) on the wall through the same client, token and
+        limits as a spoken "bring up ..."; it joins `shown`, so "close it" takes it down too. Returns the screen id and
+        raises on anything wrong (the caller only logs: the spoken confirmation has already begun)."""
+        clean = clean_screen_data(template, data)
+        if clean is None:
+            raise ValueError("nothing to show")
+        with self.lock:
+            for sid, tpl, _ in [s for s in self._live() if s[1] == template]:
+                try:
+                    self.client.remove(sid)
+                except Exception:
+                    pass
+                self.shown = [s for s in self.shown if s[0] != sid]
+            sid = self.client.push_data(template, clean, self.minutes)
+            self.shown.append((sid, template, self.clock() + self.minutes * 60))
+        return sid
 
     def _clear(self, which):
         mine = self._live()

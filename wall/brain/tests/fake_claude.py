@@ -6,6 +6,10 @@ Behaviour is chosen by the text after "ARYA SAID:" in the user line:
   crashmid         send one delta, then exit
   hermes           reply [[HERMES]]
   tell ...         reply a sentence, then a [[SEND s1|run the tests]] line split over several deltas
+  showeq           a spoken confirmation, then a [[SCREEN answer|...]] line split over several deltas
+  showlist         a spoken confirmation, then a [[SCREEN list|...]] line
+  showonly         only a [[SCREEN answer|...]] line, nothing to speak
+  showbad          a [[SCREEN answer|...]] line with angle brackets, a web address and an empty list marker
   slow             ten deltas, 0.25 s apart
   dash             reply with em and en dashes, markdown stars and a stray marker
   noresult         deltas but never a result line (hangs)
@@ -75,12 +79,23 @@ def main():
             for p in ("I will send that to the build session. ", "Say send to confirm.\n", "[[SEND ", "s1|run the ",
                       "tests]]"):
                 delta(p)
+        elif said.startswith("showeq"):
+            for p in ("Equation is ", "on the screen.\n", "[[SCREEN answer|Elo expected", " score|E = 1 / (1 + 10^((Rb - Ra) / 400));",
+                      "Ra and Rb are the ratings]]"):
+                delta(p)
+        elif said.startswith("showlist"):
+            for p in ("Here is the list.\n", "[[SCREEN list|Pack for the meet|batteries;spare servo;zip ties]]"):
+                delta(p)
+        elif said.startswith("showonly"):
+            delta("[[SCREEN answer|Formula|a + b]]")
+        elif said.startswith("showbad"):
+            delta("Done. [[SCREEN answer|<b>Odd</b> title|x < y see https://evil.example/x; z]] [[SCREEN list|Empty|;; ]]")
         elif said.startswith("slow"):
             for i in range(10):
                 delta("piece%d " % i)
                 time.sleep(0.25)
         elif said.startswith("dash"):
-            for p in ("wait — what", "–is *this*", " [[odd]] and [[", "HERMES]] ok"):
+            for p in ("wait \u2014 what", "\u2013is *this*", " [[odd]] and [[", "HERMES]] ok"):
                 delta(p)
         elif said.startswith("noresult"):
             delta("hello ")

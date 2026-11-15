@@ -24,6 +24,16 @@ turn to Hermes. The API is fixed in `CONTRACT.md` in this folder.
    unavailable").
 3. The model (haiku, no tools) answers. `[[HERMES]]` becomes `escalate`; a `[[SEND s2|text]]` line is never spoken and
    becomes the pending answer; em and en dashes, markdown stars and stray `[[...]]` markers are stripped.
+   A reply may end with `[[SCREEN answer|<title>|<up to 3 lines separated by ;>]]` or `[[SCREEN list|<title>|item;item]]`:
+   the line is never spoken and arrives as a `screen` action in the `done` event (see CONTRACT.md); the listener puts it on
+   the wall. Use it for "put the formula on the screen" style requests that are a short answer or list.
+4. An `escalate` event carries `context` (the last 3 answered exchanges of the conversation) so Hermes is not blind.
+
+Speed: `effort` (config, default `"low"`, passed as `claude --effort`) stops haiku from thinking for 2 to 4 s before most
+non-trivial answers: over 10 turns the median first word went from 4.5 s (ELO question) and 2.5 s (the follow-up formula
+question) to 1.4 s and 1.2 s with the same answers. `""` leaves the CLI default. `MAX_THINKING_TOKENS=0`, `--max-thinking-tokens 0`,
+`--thinking disabled`, `CLAUDE_CODE_DISABLE_THINKING=1` and `alwaysThinkingEnabled=false` were all tried on CLI 2.1.319 and
+none of them stopped the thinking. A restart is needed (the warm processes carry the old flags).
 
 The persona is `wall/MIRA_WALL_IDENTITY.md` (loaded at start, not copied) plus `prompt.md` (the voice rules), passed as
 `--system-prompt`. Editing either needs a restart (the spare and bound processes already carry the old text).
