@@ -132,6 +132,21 @@ def test_faster_whisper_plugin_applies_live_knobs_to_models_it_built_and_holds_t
     assert ref() is None and p.status() == {"models": 0}              # the plugin never keeps an old model alive
 
 
+def test_faster_whisper_cpu_is_the_default_and_never_gets_a_device_index(tmp_path, fake_fw):
+    fw.load_model("faster-whisper:tiny.en", tmp_path, 4, {})
+    kw = fake_fw["init"][1]
+    assert kw["device"] == "cpu" and "device_index" not in kw
+
+
+def test_faster_whisper_cuda_passes_the_device_index_and_the_plugin_config_reaches_it(tmp_path, fake_fw):
+    fw.load_model("faster-whisper:/m/large", tmp_path, 4, {"device": "cuda", "device_index": 1, "compute": "int8_float32"})
+    kw = fake_fw["init"][1]
+    assert kw["device"] == "cuda" and kw["device_index"] == 1 and kw["compute_type"] == "int8_float32"
+    p = fw.SPEC.create(FakeCtx("speech"), cfg_for(fw.SPEC, device="cuda", device_index=1))
+    p.load("faster-whisper:tiny.en", tmp_path, 4, {})
+    assert fake_fw["init"][1]["device"] == "cuda" and p.signature() == ("int8", "cuda", 1)
+
+
 def test_faster_whisper_explicit_opts_beat_the_plugin_config(tmp_path, fake_fw):
     p = fw.SPEC.create(FakeCtx("speech"), cfg_for(fw.SPEC, compute="int16"))
     p.load("faster-whisper:tiny.en", tmp_path, 4, {"compute": "float32"})
@@ -225,10 +240,10 @@ def test_every_backend_registers_a_factory_and_loads_nothing_at_start():
         assert ctx.all("stt-backend") == [p] and set(p.backend_ids) == set(mod.IDS)
 
 
-def test_faster_whisper_signature_is_the_rebuild_class_setting_only():
+def test_faster_whisper_signature_is_the_rebuild_class_settings_only():
     ctx = FakeCtx("speech")
     cfg = cfg_for(fw.SPEC)
     p = fw.SPEC.create(ctx, cfg)
-    assert p.signature() == ("int8",)
+    assert p.signature() == ("int8", "cpu", 0)
     p.apply({"prompt": "x"}, cfg.replace(prompt="x", beam=3))
-    assert p.signature() == ("int8",)                               # live knobs never force a rebuild
+    assert p.signature() == ("int8", "cpu", 0)                      # live knobs never force a rebuild

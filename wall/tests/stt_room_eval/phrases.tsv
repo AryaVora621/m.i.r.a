@@ -1,0 +1,28 @@
+# id<TAB>reference text<TAB>spoken spelling for the TTS voice (or "-" for the same)<TAB>key words, comma separated (lower case, folded as in score.py)
+# The phrases the owner says to the wall; the key words are the ones that decide which command runs.
+p01	Mira, bring up my 3D printers	Mira, bring up my three D printers	3d printers
+p02	And close it	-	close
+p03	What assignments do I have today	-	assignments,today
+p04	Mira, speak quieter	-	quieter
+p05	Mira, show the homelab	Mira, show the home lab	homelab
+p06	Mira, put up my week	-	week
+p07	Mira, what's the weather	-	weather
+p08	Mira, pause the music	-	pause,music
+p09	Mira, is the Sovol done yet	-	sovol,done
+p10	Mira, start a new Claude session in agentic OS	Mira, start a new Claude session in agentic O S	claude,session,agentic
+p11	Mira, what's on my calendar tomorrow	-	calendar,tomorrow
+p12	Mira, open Onshape	Mira, open On Shape	onshape
+p13	Mira, how's the print going	-	print
+p14	Mira, set a timer for ten minutes	-	timer,ten
+p15	Mira, show the vault	-	vault
+p16	Mira, what's the SV08 doing	Mira, what's the S V zero eight doing	sv08
+p17	Mira, play some YouTube Music	-	youtube,music
+p18	Mira, any homework due tomorrow	-	homework,tomorrow
+p19	Mira, what's my school schedule	-	school,schedule
+p20	Mira, switch to guest mode	-	guest
+p21	Mira, talk louder	-	louder
+p22	Mira, show me the printers	-	printers
+p23	Mira, check on the Hermes session	-	hermes,session
+p24	Mira, go back to the home screen	-	home,screen
+p25	Mira, how long until the print finishes	-	print,finishes
+p26	Mira, close the homelab view	Mira, close the home lab view	close,homelab

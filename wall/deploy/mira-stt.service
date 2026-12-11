@@ -1,0 +1,37 @@
+# aiserver (system unit, /etc/systemd/system/mira-stt.service): Whisper speech to text on the Tesla P40, STT only.
+# Same HTTP contract as the mini's speech server (POST /stt, GET /health); the Pi's speech splitter calls it first and
+# falls back to the mini. The GTX 1050 (mira-tts.service) is never visible to this unit.
+# Model: Systran/faster-whisper-small.en (CTranslate2), int8_float32 on the P40 (compute 6.1 has no fast float16). To try
+# large-v3-turbo instead: download deepdml/faster-whisper-large-v3-turbo-ct2 into models/ and change MIRA_STT and MemoryMax.
+[Unit]
+Description=Mira speech to text (faster-whisper on the Tesla P40), STT only
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=aiserver
+WorkingDirectory=/home/aiserver/mira-stt
+Environment=MIRA_SPEECH_DIR=/home/aiserver/mira-stt
+Environment=MIRA_SPEECH_TOKEN_FILE=/home/aiserver/mira-stt/token
+Environment=MIRA_SPEECH_BIND=127.0.0.1,100.82.213.117
+Environment=MIRA_SPEECH_PORT=8767
+Environment=MIRA_STT=faster-whisper:/home/aiserver/mira-stt/models/faster-whisper-small.en
+Environment=MIRA_STT_DEVICE=cuda
+Environment=MIRA_STT_DEVICE_INDEX=0
+Environment=MIRA_STT_COMPUTE=int8_float32
+Environment=MIRA_STT_BEAM=1
+Environment=MIRA_THREADS=4
+Environment=OMP_NUM_THREADS=4
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=CUDA_VISIBLE_DEVICES=GPU-18e932b3-4ab0-4a73-977c-4cc6b4c5b12a
+Environment="MIRA_STT_PROMPT=Vocabulary: Mira, Hermes, Claude, agentic OS, 3D printers, printers, Sovol SV08, Onshape, OrcaSlicer, slicer, vault, homelab, timer, calendar, assignments, school, YouTube Music, close it."
+Environment=LD_LIBRARY_PATH=/home/aiserver/mira-stt/venv-stt/lib/python3.14/site-packages/nvidia/cublas/lib:/home/aiserver/mira-stt/venv-stt/lib/python3.14/site-packages/nvidia/cuda_nvrtc/lib:/home/aiserver/mira-stt/venv-stt/lib/python3.14/site-packages/nvidia/cudnn/lib
+ExecStart=/home/aiserver/mira-stt/venv-stt/bin/python /home/aiserver/mira-stt/stt_only.py
+Restart=on-failure
+RestartSec=5
+Nice=10
+CPUQuota=400%
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target

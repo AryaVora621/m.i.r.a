@@ -30,14 +30,17 @@ def _opt(value, fallback):
 
 class FasterWhisperModel:
     def __init__(self, kind: str, name: str, models: Path, threads: int, compute: str = "int8",
-                 prompt: str = "", hotwords: str = "", beam_size: int = 1, language: str = "en"):
+                 prompt: str = "", hotwords: str = "", beam_size: int = 1, language: str = "en",
+                 device: str = "cpu", device_index: int = 0):
         from faster_whisper import WhisperModel
         self.kind = kind
         self.name = name
         self.lock = threading.Lock()
         self.prompt, self.hotwords, self.beam_size, self.language = prompt, hotwords, beam_size, language
-        self._fw = WhisperModel(name, device="cpu", compute_type=compute, cpu_threads=threads,
-                                download_root=str(models / "fw"))
+        # device_index is meaningless on the CPU and CTranslate2 rejects a non-zero one there, so only a GPU gets it.
+        gpu = {"device_index": device_index} if device == "cuda" else {}
+        self._fw = WhisperModel(name, device=device, compute_type=compute, cpu_threads=threads,
+                                download_root=str(models / "fw"), **gpu)
 
     def transcribe(self, samples: np.ndarray) -> str:
         with self.lock:
@@ -50,12 +53,13 @@ class FasterWhisperModel:
 
 
 def load_model(kind: str, models: Path, threads: int, opts: Mapping[str, Any]) -> FasterWhisperModel:
-    """opts: compute, prompt, hotwords, beam_size, language (all optional; missing ones use the backend defaults)."""
+    """opts: compute, prompt, hotwords, beam_size, language, device, device_index (all optional; missing ones use the backend defaults)."""
     name = kind.partition(":")[2]
     return FasterWhisperModel(kind, name, Path(models), threads,
                               compute=opts.get("compute", "int8"), prompt=opts.get("prompt", ""),
                               hotwords=opts.get("hotwords", ""), beam_size=opts.get("beam_size", 1),
-                              language=opts.get("language", "en"))
+                              language=opts.get("language", "en"), device=opts.get("device", "cpu"),
+                              device_index=opts.get("device_index", 0))
 
 
 class FasterWhisperBackend(PluginBase):
@@ -73,7 +77,8 @@ class FasterWhisperBackend(PluginBase):
     def load(self, kind: str, models: Path, threads: int, opts: Mapping[str, Any]) -> FasterWhisperModel:
         cfg = self.cfg
         merged = {"compute": cfg.compute, "prompt": cfg.prompt, "hotwords": cfg.hotwords,
-                  "beam_size": cfg.beam, "language": cfg.language}
+                  "beam_size": cfg.beam, "language": cfg.language,
+                  "device": cfg.device, "device_index": cfg.device_index}
         merged.update(opts)
         model = load_model(kind, models, threads, merged)
         self._models.add(model)
@@ -81,7 +86,7 @@ class FasterWhisperBackend(PluginBase):
 
     def signature(self) -> tuple:
         """The rebuild-class settings a model is built with; the engine compares it to know when to rebuild."""
-        return (self.cfg.compute,)
+        return (self.cfg.compute, self.cfg.device, self.cfg.device_index)
 
     def rebuild(self, cfg: PluginConfig) -> None:
         """compute changed: the model the engine holds was built with the old one, so the engine rebuilds it.
@@ -109,6 +114,10 @@ SPEC = PluginSpec(
         Knob("compute", "enum", "int8", "CTranslate2 compute type of the Whisper model; takes effect when the model is rebuilt.",
              choices=("int8", "int8_float32", "int16", "float32"), applies="rebuild",
              env="MIRA_STT_COMPUTE", topic="hearing"),
+        Knob("device", "enum", "cpu", "Where the Whisper model runs: the CPU, or a CUDA GPU (needs a CUDA build of CTranslate2); takes effect when the model is rebuilt.",
+             choices=("cpu", "cuda"), applies="rebuild", topic="hearing"),
+        Knob("device_index", "int", 0, "Which GPU a cuda device uses (CUDA_VISIBLE_DEVICES order); ignored on the CPU.",
+             unit="gpu", min=0, max=7, applies="rebuild", topic="hearing"),
         Knob("beam", "int", 1, "Beam size of the decoder; higher can be a little more accurate and slower.",
              unit="beams", min=1, max=5, env="MIRA_STT_BEAM", topic="hearing"),
         Knob("prompt", "str", f"Vocabulary: {DEFAULT_VOCAB}.",
