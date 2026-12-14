@@ -1,6 +1,9 @@
 """Render the systemd drop-in (Pi) and the LaunchAgent keys (mini) from the `core.unit_*` knobs. Spec 7.1 and 2.4.2.
 
-`apply` writes the file and, on the Pi, runs `daemon-reload`; it never restarts anything. Stdlib only.
+The speech machine on Linux (nano) is a systemd user unit too: its drop-in carries the same three speech knobs
+(unit_nice, unit_throttle_s, unit_keep_alive) as Nice, RestartSec and Restart.
+
+`apply` writes the file and, under systemd, runs `daemon-reload`; it never restarts anything. Stdlib only.
 """
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ import os
 import plistlib
 import re
 import string
+import sys
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -24,6 +28,13 @@ DEFAULTS = {"listener": PI_DEFAULTS, "speech": SPEECH_DEFAULTS}
 PLIST_LABEL = "org.aryavora.mira-speech"
 
 TEMPLATE_NAME = "mira-listen.dropin.tmpl"
+SPEECH_TEMPLATE_NAME = "mira-speech.dropin.tmpl"
+SPEECH_SYSTEMD_UNIT = "mira-speech"
+
+
+def speech_uses_systemd(platform: Optional[str] = None) -> bool:
+    """The mini (macOS) runs the speech server under launchd; every other host runs it as a systemd user unit."""
+    return (platform or sys.platform) != "darwin"
 
 
 def _wall_dir() -> Path:
@@ -32,6 +43,10 @@ def _wall_dir() -> Path:
 
 def dropin_path(home: Path) -> Path:
     return home / ".config" / "systemd" / "user" / "mira-listen.service.d" / "mira.conf"
+
+
+def speech_dropin_path(home: Path) -> Path:
+    return home / ".config" / "systemd" / "user" / f"{SPEECH_SYSTEMD_UNIT}.service.d" / "mira.conf"
 
 
 def plist_path(home: Path) -> Path:
@@ -65,6 +80,15 @@ def render_dropin(values: Mapping, template: Optional[str] = None) -> str:
         restart=merged["unit_restart"], restart_sec=_num(merged["unit_restart_sec"]))
 
 
+def render_speech_dropin(values: Mapping, template: Optional[str] = None) -> str:
+    merged = dict(SPEECH_DEFAULTS)
+    merged.update({k: v for k, v in values.items() if k in SPEECH_DEFAULTS})
+    text = template if template is not None else (_wall_dir() / "deploy" / SPEECH_TEMPLATE_NAME).read_text()
+    return string.Template(text).substitute(
+        nice=_num(int(merged["unit_nice"])), restart="always" if bool(merged["unit_keep_alive"]) else "no",
+        restart_sec=_num(merged["unit_throttle_s"]))
+
+
 def render_plist(values: Mapping, base: Optional[bytes] = None) -> bytes:
     """The installed LaunchAgent with only Nice, ThrottleInterval and KeepAlive replaced (the rest, including the
     environment that the legacy server reads, stays as the owner left it)."""
@@ -80,8 +104,10 @@ def render_plist(values: Mapping, base: Optional[bytes] = None) -> bytes:
     return plistlib.dumps(doc, sort_keys=False)
 
 
-def render(machine: str, values: Mapping, home: Path) -> tuple[Path, bytes]:
+def render(machine: str, values: Mapping, home: Path, platform: Optional[str] = None) -> tuple[Path, bytes]:
     """(destination path, rendered bytes) for this machine."""
+    if machine == "speech" and speech_uses_systemd(platform):
+        return speech_dropin_path(home), render_speech_dropin(values).encode()
     if machine == "speech":
         dest = plist_path(home)
         base = dest.read_bytes() if dest.exists() else None
@@ -92,9 +118,9 @@ def render(machine: str, values: Mapping, home: Path) -> tuple[Path, bytes]:
     return dropin_path(home), render_dropin(values).encode()
 
 
-def check(machine: str, values: Mapping, home: Path) -> tuple[bool, str]:
+def check(machine: str, values: Mapping, home: Path, platform: Optional[str] = None) -> tuple[bool, str]:
     """(matches, unified diff of installed versus rendered). A missing installed file counts as a difference."""
-    dest, wanted = render(machine, values, home)
+    dest, wanted = render(machine, values, home, platform)
     have = dest.read_bytes() if dest.exists() else b""
     if have == wanted:
         return True, ""
@@ -133,10 +159,11 @@ def link_current(root: Path, release: Optional[str] = None) -> str:
 
 
 def apply(machine: str, values: Mapping, home: Path, runner: Optional[Runner] = None, *,
-          release: Optional[str] = None, install_root: Optional[Path] = None) -> list[str]:
-    """Write the file; on the Pi also make sure `current` exists and run daemon-reload. Returns what was done.
-    Never restarts a service."""
-    dest, wanted = render(machine, values, home)
+          release: Optional[str] = None, install_root: Optional[Path] = None,
+          platform: Optional[str] = None) -> list[str]:
+    """Write the file; on the Pi also make sure `current` exists; under systemd run daemon-reload. Returns what was
+    done. Never restarts a service."""
+    dest, wanted = render(machine, values, home, platform)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
@@ -151,6 +178,11 @@ def apply(machine: str, values: Mapping, home: Path, runner: Optional[Runner] = 
         runner = runner or Runner()
         res = runner.sh('XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload')
         done.append("systemctl --user daemon-reload" + ("" if res.ok else f" (failed: {res.err.strip()[:120]})"))
+    elif speech_uses_systemd(platform):
+        runner = runner or Runner()
+        res = runner.sh('XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user daemon-reload')
+        done.append("systemctl --user daemon-reload" + ("" if res.ok else f" (failed: {res.err.strip()[:120]})"))
+        done.append(f"restart is yours: systemctl --user restart {SPEECH_SYSTEMD_UNIT}")
     else:
         done.append("restart is yours: launchctl kickstart -k gui/$(id -u)/" + PLIST_LABEL)
     return done

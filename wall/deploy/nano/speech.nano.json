@@ -1,0 +1,28 @@
+{
+ "$comment": "nano's speech server config (wall/deploy/nano/README.md). Install as ~mira/.config/mira-speech/speech.json and change it with `mira-speech set ... --offline`. Loopback only: the listener and the brain run on the same host. tiny.en on the GPU, picked by latency on 2026-12-14 in the 25W power mode (GPU capped at 408 MHz): 0.43 to 0.47 s per fixture over HTTP against base.en 0.84 to 0.92 s and small.en 1.8 s; on the domain phrases (4 Kokoro voices) the two missed 9 and 12 of 240 words, within noise. Kokoro fp32 on the GPU 1.7 s for a 60 character line (CPU int8 5 s).",
+ "format": 1, "machine": "speech", "revision": 1,
+ "core": {"engine": "plugins", "legacy_env": "ignore", "unit_nice": 5, "unit_throttle_s": 15, "unit_keep_alive": true,
+  "crash_window_s": 600, "crash_guard_after": 3, "crash_legacy_after": 4, "crash_guard_revert_s": 1800},
+ "plugins": {
+  "server.http": {"enabled": true, "config": {"bind": ["127.0.0.1"], "port": 8765,
+    "token_file": "/home/mira/.config/mira/speech.token",
+    "base_dir": "/home/mira/mira-speech", "max_stt_s": 30.0, "max_tts_chars": 600,
+    "tts_body_max": 4096}},
+  "control.http": {"enabled": false, "config": {"owner_token_file": "/home/mira/.config/mira-speech/control.owner.token",
+    "pi_token_file": "/home/mira/.config/mira-speech/control.pi.token"}},
+  "stt.engine": {"enabled": true, "config": {"kind": "faster-whisper:tiny.en", "threads": 4, "warm": true}},
+  "stt.faster_whisper": {"enabled": true, "config": {"compute": "float16", "device": "cuda", "beam": 1,
+    "prompt": "Vocabulary: Mira, Hermes, 3D printers, Sovol SV08, Onshape, OrcaSlicer, slicer, vault, timer, calendar, YouTube Music.",
+    "hotwords": "", "language": "en"}},
+  "stt.sherpa_whisper": {"enabled": true, "config": {}},
+  "stt.sherpa_moonshine": {"enabled": true, "config": {"retry_min_s": 1.0, "retry_rms": 0.01, "retry_offset_s": 0.2}},
+  "stt.sherpa_moonshine_v2": {"enabled": true, "config": {}},
+  "stt.sherpa_transducer": {"enabled": true, "config": {}},
+  "tts.engine": {"enabled": true, "config": {"voice": "kokoro-multi-lang-v1_0#am_eric", "speed": 1.0, "peak": 0.89,
+    "threads": 2, "max_loaded": 2, "warm": true}},
+  "tts.piper": {"enabled": true, "config": {"length_scale": 1.0}},
+  "tts.kokoro": {"enabled": true, "config": {"provider": "cuda"}},
+  "voices.catalog": {"enabled": true, "config": {"rescan_s": 300, "featured": ["amy", "jenny", "lessac", "kristin", "hfc_female"],
+    "agent_max_rtf": 0.5, "rtf_file": "/home/mira/.config/mira-speech/voices.rtf.json"}}
+ }
+}

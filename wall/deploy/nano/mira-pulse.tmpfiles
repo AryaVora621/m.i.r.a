@@ -1,0 +1,3 @@
+# /etc/tmpfiles.d/mira-pulse.conf: the folder of the shared PulseAudio socket (README.md, "Audio").
+# The seat's PulseAudio runs as claude and creates /run/mira-pulse/native in here; group audio (mira) may enter.
+d /run/mira-pulse 0750 claude audio -

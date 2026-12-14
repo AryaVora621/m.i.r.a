@@ -112,6 +112,16 @@ def load_manifest(wall: Path) -> dict:
     return json.loads((wall / "deploy" / "manifest.json").read_text())
 
 
+def machine_kind(name: str, spec: dict) -> str:
+    """"listener" (releases, a `current` link, a systemd restart that is watched) or "speech" (a flat install with
+    snapshots that is never restarted). The manifest's "kind" decides; "pi" and "speech" predate the field and are
+    known by name, so nano's two entries can reuse both flows on one host."""
+    kind = spec.get("kind") or ("listener" if name == "pi" else "speech")
+    if kind not in ("listener", "speech"):
+        raise DeployError(f"manifest entry {name}: kind must be listener or speech, not {kind!r}")
+    return kind
+
+
 def manifest_entries(spec: dict) -> list[tuple[str, str]]:
     """[(src relative to wall/, dst relative to the install dir)]."""
     out = []
@@ -210,7 +220,7 @@ def parse_sha256sum(text: str) -> dict[str, str]:
 
 @dataclass
 class Deployer:
-    machine: str                                  # "pi" or "speech"
+    machine: str                                  # a manifest entry: "pi", "speech", "nano" or "speech_nano"
     wall: Path
     runner: Runner                                # the remote machine (or a local stand-in in tests)
     local: Runner = field(default_factory=Runner)  # git and tar on this machine
@@ -223,6 +233,7 @@ class Deployer:
     def __post_init__(self) -> None:
         self.manifest = self.manifest or load_manifest(self.wall)
         self.spec = self.manifest[self.machine]
+        self.kind = machine_kind(self.machine, self.spec)
         self.entries = manifest_entries(self.spec)
         self.root = self.spec["root"]
         self.repo = self.wall.parent
@@ -338,10 +349,14 @@ class Deployer:
         pattern = re.compile(self.spec.get("startup_regex", "mira-listen up"))
         deadline = self.now() + float(self.spec.get("wait_s", 20))
         unit = self.spec["unit"]
+        # The user's own journal file exists only with persistent journald storage (the Pi). nano keeps a volatile
+        # journal with no per-user file, so `--user` finds nothing there; the system journal has the same lines under
+        # _SYSTEMD_USER_UNIT and the user's uid (readable for group adm or systemd-journal). Both are asked.
+        script = (f'XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u {shlex.quote(unit)} --since "@$1" '
+                  f'--no-pager -o cat 2>/dev/null; journalctl _SYSTEMD_USER_UNIT={shlex.quote(unit + ".service")} '
+                  f'_UID="$(id -u)" --since "@$1" --no-pager -o cat 2>/dev/null; true')
         while True:
-            res = self.runner.sh(
-                f'XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u {shlex.quote(unit)} --since "@$1" '
-                f'--no-pager -o cat', str(int(since)), mutating=False)
+            res = self.runner.sh(script, str(int(since)), mutating=False)
             if pattern.search(res.out):
                 return True
             if self.now() >= deadline:
@@ -421,6 +436,9 @@ class Deployer:
         return snapshot
 
     def kickstart_hint(self) -> str:
+        unit = self.spec.get("unit")
+        if unit:        # a systemd user unit (nano); the mini's LaunchAgent is named by its label instead
+            return f"nothing was restarted; when you are ready: systemctl --user restart {unit}"
         return (f"nothing was restarted; when you are ready: launchctl kickstart -k "
                 f"gui/{self.spec.get('uid', 501)}/{self.spec.get('label', 'org.aryavora.mira-speech')}")
 

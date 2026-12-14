@@ -20,6 +20,7 @@ Config comes from env (see below) and a bearer token file, never from the repo.
 
 import io
 import json
+import logging
 import os
 import signal
 import sys
@@ -282,9 +283,37 @@ def _run_legacy():
     server_v1.main()
 
 
+# Loggers whose INFO lines reach the journal: the model loads, which name the device (cpu or cuda) and happen once per
+# build. Everything else under "mira" is printed from WARNING up, so request lines never fill the journal.
+LOAD_LOGGERS = ("mira.stt.faster_whisper", "mira.tts.kokoro")
+
+
+def setup_logging(stream=None) -> logging.Handler:
+    """One stdout handler on the "mira" logger: warnings and up, plus the model loads (MIRA_SPEECH_LOG_LEVEL=info
+    prints every INFO line). Without it Python drops every INFO line and prints warnings bare. Logger levels other
+    than the two load loggers are left alone; a second call returns the handler already installed."""
+    root = logging.getLogger("mira")
+    for h in root.handlers:
+        if getattr(h, "mira_speech", False):
+            return h
+    floor = getattr(logging, os.environ.get("MIRA_SPEECH_LOG_LEVEL", "WARNING").upper(), logging.WARNING)
+    handler = logging.StreamHandler(stream or sys.stdout)
+    handler.mira_speech = True
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s", "%H:%M:%S"))
+    handler.addFilter(lambda r: r.levelno >= floor or (r.name in LOAD_LOGGERS and r.levelno >= logging.INFO))
+    root.addHandler(handler)
+    if floor < logging.WARNING and root.getEffectiveLevel() > floor:     # only an explicit MIRA_SPEECH_LOG_LEVEL
+        root.setLevel(floor)
+    for name in LOAD_LOGGERS:
+        if logging.getLogger(name).getEffectiveLevel() > logging.INFO:
+            logging.getLogger(name).setLevel(logging.INFO)
+    return handler
+
+
 def _run_plugins(path: Path):
     from mirakit.core import Core
     import speech_plugins
+    setup_logging()
     core = Core.from_file(str(path), argv=sys.argv[1:], machine="speech", specs=speech_plugins.specs(),
                           mirror=False, changelog=True)
     stop = threading.Event()

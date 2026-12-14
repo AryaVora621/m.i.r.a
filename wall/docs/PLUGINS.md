@@ -469,7 +469,8 @@ faster-whisper speech to text backend (prompt, hotwords, beam)
 
 | key | type | default | bounds | unit | applies | agent | description |
 |---|---|---|---|---|---|---|---|
-| compute | enum | int8 | int8,int8_float32,int16,float32 |  | rebuild | deny | CTranslate2 compute type of the Whisper model; takes effect when the model is rebuilt. |
+| compute | enum | int8 | int8,int8_float32,int16,float32,float16,int8_float16 |  | rebuild | deny | CTranslate2 compute type of the Whisper model; takes effect when the model is rebuilt. |
+| device | enum | cpu | cpu,cuda,auto |  | rebuild | deny | Where the Whisper model runs: cpu, cuda (a GPU, with a CUDA build of CTranslate2) or auto (the GPU when one is usable); takes effect when the model is rebuilt. |
 | beam | int | 1 | 1..5 | beams | live | deny | Beam size of the decoder; higher can be a little more accurate and slower. |
 | prompt | str | Vocabulary: Mira, Hermes, 3D printers, Sovol SV08, Onshape, OrcaSlicer, slicer, vault, timer, calendar, YouTube Music. | 0..1000 chars |  | live | deny | Vocabulary hint that biases Whisper toward the words said to the wall; an empty text turns it off. |
 | hotwords | str |  | 0..400 chars |  | live | deny | Extra words Whisper is nudged toward; empty for none. |
@@ -532,7 +533,9 @@ Kokoro text to speech backend
 
 - version 1; provides: tts-backend; needs: nothing; required; on by default; toggle restart
 
-No knobs.
+| key | type | default | bounds | unit | applies | agent | description |
+|---|---|---|---|---|---|---|---|
+| provider | enum | cpu | cpu,cuda |  | rebuild | deny | Where Kokoro voices run: cpu, or cuda on a GPU (needs the CUDA onnxruntime); takes effect when a voice model is rebuilt. |
 
 ### tts.piper
 

@@ -49,6 +49,15 @@ COMMANDS = ("status", "inventory", "describe", "get", "set", "reset", "undo", "c
 PATH_FLAGS = {"--config", "--kws-dir", "--vad-model", "--speech-token-file", "--hermes-key-file", "--voice-token-file",
               "--music-auth-file", "--identity", "--chime"}
 MACHINE_UNITS = {"listener": "mira-listen", "speech": "org.aryavora.mira-speech"}
+# The speech server on Linux (nano) is a systemd user unit, not the mini's LaunchAgent.
+SPEECH_SYSTEMD_UNIT = "mira-speech"
+DEPLOY_TARGETS = ("pi", "speech", "nano", "speech_nano")
+
+
+def service_unit(machine: str, platform: Optional[str] = None) -> str:
+    if machine == "speech" and (platform or sys.platform) != "darwin":
+        return SPEECH_SYSTEMD_UNIT
+    return MACHINE_UNITS[machine]
 
 
 class CliError(Exception):
@@ -707,9 +716,9 @@ def cmd_preview(ctx: Ctx) -> int:
 
 def run_service_restart(ctx: Ctx) -> int:
     runner = make_runner(ctx)
-    if ctx.machine == "listener":
+    if ctx.machine == "listener" or service_unit(ctx.machine) == SPEECH_SYSTEMD_UNIT:
         res = runner.sh('XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user restart "$1"',
-                        MACHINE_UNITS["listener"])
+                        service_unit(ctx.machine))
     else:
         res = runner.sh('launchctl kickstart -k "gui/$(id -u)/$1"', MACHINE_UNITS["speech"])
     if not res.ok:
@@ -730,7 +739,7 @@ def cmd_restart(ctx: Ctx) -> int:
         except ApiError as err:
             return report_api_error(ctx, err)
     code = run_service_restart(ctx)
-    ctx.out("restarted " + MACHINE_UNITS[ctx.machine])
+    ctx.out("restarted " + service_unit(ctx.machine))
     return code
 
 
@@ -1129,7 +1138,9 @@ def cmd_unit(ctx: Ctx) -> int:
 def deployer_for(ctx: Ctx, machine: str, dry: bool) -> Any:
     from mirakit import deploy
     manifest = deploy.load_manifest(ctx.root)
-    target = ctx.env.get("MIRA_DEPLOY_PI_SSH" if machine == "pi" else "MIRA_DEPLOY_SPEECH_SSH") or manifest[machine]["ssh"]
+    env_name = {"pi": "MIRA_DEPLOY_PI_SSH", "speech": "MIRA_DEPLOY_SPEECH_SSH"}.get(machine,
+                                                                                 f"MIRA_DEPLOY_{machine.upper()}_SSH")
+    target = ctx.env.get(env_name) or manifest[machine]["ssh"]
     runner = make_runner(ctx, target=target, dry_run=dry)
     extra = {"local": ctx.local_runner} if ctx.local_runner is not None else {}
     return deploy.Deployer(machine, ctx.root, runner, out=ctx.out, **extra), runner
@@ -1142,7 +1153,7 @@ def cmd_deploy(ctx: Ctx) -> int:
     allow = bool(ctx.opt("allow_dirty"))
     try:
         dep, runner = deployer_for(ctx, machine, dry)
-        if machine == "pi":
+        if dep.kind == "listener":
             if ctx.opt("rollback") is not None:
                 dep.rollback_pi(ctx.opt("rollback") or None)
             elif ctx.opt("activate"):
@@ -1466,8 +1477,8 @@ def build_parser() -> argparse.ArgumentParser:
     q = us.add_parser("apply", parents=[common], help="write it, point current at a release, daemon-reload (Pi); never restarts")
     q.add_argument("--release", metavar="SHA", help="point current at this staged release (default: keep it, or the newest)")
     add("rollback", "engine back to legacy, planned restart, prints what legacy cannot represent")
-    p = add("deploy", "deploy pi|speech [--stage | --activate SHA | --rollback [SHA] | --dry-run]")
-    p.add_argument("target", choices=("pi", "speech"))
+    p = add("deploy", "deploy pi|speech|nano|speech_nano [--stage | --activate SHA | --rollback [SHA] | --dry-run]")
+    p.add_argument("target", choices=DEPLOY_TARGETS)
     p.add_argument("--stage", action="store_true")
     p.add_argument("--activate", metavar="SHA")
     p.add_argument("--rollback", nargs="?", const="", default=None, metavar="SHA")

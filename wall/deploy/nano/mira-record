@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""The listener's microphone on nano: raw 16-bit PCM on stdout from the USB mic, through the seat's PulseAudio.
+
+The listener's source.pipewire plugin starts `RECORD_BIN --rate 16000 --channels 1 --format s16 -` (pw-record's
+arguments); this takes the same arguments, so `source.pipewire.record_bin` points here. PULSE_SERVER defaults to the
+shared socket /run/mira-pulse/native (README.md).
+
+Why a wrapper and not parec itself: the listener treats the end of its audio stream as fatal and systemd restarts it,
+and a restart loop would trip the crash guard. So this never ends on its own. With no microphone (none plugged in
+yet, or PulseAudio not up after a boot) it waits quietly and writes nothing; when the mic appears it records; when
+the mic goes away it waits again. Its stdout stays open and frame-aligned the whole time, so a lost device is a gap
+in the audio, never a misaligned stream. The mic is the first source whose name matches MIRA_MIC_MATCH (a regular
+expression; default: any USB input) and is not a monitor.
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+os.environ.setdefault("PULSE_SERVER", os.environ.get("MIRA_PULSE_SERVER", "unix:/run/mira-pulse/native"))
+MATCH = re.compile(os.environ.get("MIRA_MIC_MATCH", r"^alsa_input\.usb-"))
+POLL_S = float(os.environ.get("MIRA_MIC_POLL_S", "2"))
+LATENCY_MS = int(os.environ.get("MIRA_MIC_LATENCY_MS", "50"))
+FORMATS = {"s16": "s16le", "s16le": "s16le"}
+
+child = None
+
+
+def log(msg):
+    print("mira-record: " + msg, file=sys.stderr, flush=True)
+
+
+def parse(argv):
+    """(rate, channels, format) from pw-record style arguments; anything else (the trailing "-") is ignored."""
+    opts = {"--rate": "16000", "--channels": "1", "--format": "s16"}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if "=" in a and a.split("=", 1)[0] in opts:
+            k, v = a.split("=", 1)
+            opts[k] = v
+        elif a in opts and i + 1 < len(argv):
+            opts[a] = argv[i + 1]
+            i += 1
+        i += 1
+    rate, channels = int(opts["--rate"]), int(opts["--channels"])
+    fmt = FORMATS.get(opts["--format"])
+    if fmt is None or not (8000 <= rate <= 96000) or channels not in (1, 2):
+        raise ValueError("need --rate 8000..96000, --channels 1 or 2, --format s16")
+    return rate, channels, fmt
+
+
+def find_mic(lister=None):
+    """The first matching input source name, or None (also when PulseAudio cannot be reached)."""
+    try:
+        out = (lister or (lambda: subprocess.run(["pactl", "list", "short", "sources"], capture_output=True,
+                                                 text=True, timeout=10).stdout))()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            name = parts[1].strip()
+            if not name.endswith(".monitor") and MATCH.search(name):
+                return name
+    return None
+
+
+def relay(src, write, frame):
+    """Copy src to write in whole frames until src ends; returns the bytes of the trailing partial frame dropped."""
+    carry = b""
+    while True:
+        data = os.read(src, 4096)
+        if not data:
+            return len(carry)
+        data = carry + data
+        cut = len(data) - len(data) % frame
+        if cut:
+            write(data[:cut])
+        carry = data[cut:]
+
+
+def write_all(data):
+    view = memoryview(data)
+    while view:
+        n = os.write(1, view)
+        view = view[n:]
+
+
+def stop(*_):
+    if child is not None and child.poll() is None:
+        child.terminate()
+    sys.exit(0)
+
+
+def main(argv):
+    global child
+    try:
+        rate, channels, fmt = parse(argv[1:])
+    except ValueError as exc:
+        log(str(exc))
+        return 2
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    frame = 2 * channels
+    waiting_said = False
+    while True:
+        mic = find_mic()
+        if mic is None:
+            if not waiting_said:
+                log("waiting for a microphone (sources matching %s)" % MATCH.pattern)
+                waiting_said = True
+            time.sleep(POLL_S)
+            continue
+        waiting_said = False
+        log("recording from %s" % mic)
+        child = subprocess.Popen(["parec", "--raw", "--device=" + mic, "--rate=%d" % rate, "--channels=%d" % channels,
+                                  "--format=" + fmt, "--latency-msec=%d" % LATENCY_MS, "--client-name=mira-listen"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            relay(child.stdout.fileno(), write_all, frame)
+        except BrokenPipeError:
+            child.terminate()
+            return 0
+        child.wait()
+        log("the microphone stream ended (rc %s); waiting for it again" % child.returncode)
+        time.sleep(POLL_S)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

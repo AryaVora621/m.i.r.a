@@ -120,10 +120,10 @@ def test_apply_on_the_mini_writes_the_plist_and_calls_nothing(tmp_path):
     agents.mkdir(parents=True)
     (agents / "org.aryavora.mira-speech.plist").write_bytes((WALL / "speech" / "org.aryavora.mira-speech.plist").read_bytes())
     runner = QuietRunner()
-    done = U.apply("speech", dict(U.SPEECH_DEFAULTS, unit_nice=9), tmp_path, runner)
+    done = U.apply("speech", dict(U.SPEECH_DEFAULTS, unit_nice=9), tmp_path, runner, platform="darwin")
     assert runner.calls == [] and any("kickstart" in line for line in done)
     assert plistlib.loads((agents / "org.aryavora.mira-speech.plist").read_bytes())["Nice"] == 9
-    assert U.check("speech", dict(U.SPEECH_DEFAULTS, unit_nice=9), tmp_path)[0]
+    assert U.check("speech", dict(U.SPEECH_DEFAULTS, unit_nice=9), tmp_path, platform="darwin")[0]
 
 
 def test_files_have_no_en_or_em_dash():

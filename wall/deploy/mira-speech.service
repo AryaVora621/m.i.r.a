@@ -1,0 +1,23 @@
+# User service for the `mira` account on nano: the speech server (Whisper speech to text and Kokoro voices on the
+# Orin GPU) on 127.0.0.1:8765 only. Install to ~mira/.config/systemd/user/; `mira-speech unit apply` renders the
+# Nice, Restart and RestartSec drop-in from speech.json. Install steps: wall/deploy/nano/README.md.
+[Unit]
+Description=Mira speech server (Whisper and Kokoro on the GPU, 127.0.0.1:8765)
+After=network.target
+
+[Service]
+Type=simple
+# Its own config folder, so its crash counter (state/starts) never mixes with the listener's in ~/.config/mira.
+Environment=MIRA_SPEECH_CONFIG=%h/.config/mira-speech/speech.json
+# Read only by the legacy fallback (server_v1.py): never the mini's address, never the macOS install folder.
+Environment=MIRA_SPEECH_DIR=%h/mira-speech
+Environment=MIRA_SPEECH_BIND=127.0.0.1
+Environment=MIRA_SPEECH_TOKEN_FILE=%h/.config/mira/speech.token
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/mira-speech/venv/bin/python -B %h/mira-speech/server.py
+Restart=always
+RestartSec=15
+Nice=5
+
+[Install]
+WantedBy=default.target

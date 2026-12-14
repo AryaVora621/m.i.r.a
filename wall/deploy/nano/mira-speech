@@ -1,0 +1,13 @@
+#!/bin/sh
+# `mira` for the speech server on nano, installed as ~/.local/bin/mira-speech (user mira). The listener runs as the
+# same user and owns ~/.local/bin/mira, whose wrapper picks the listener whenever ~/mira-listen/venv exists, so this
+# command points that same wrapper at the speech install and at the speech server's own config folder instead.
+# Every path comes from a variable so tests and a second install can move it.
+self="$0"
+[ -L "$self" ] && self="$(readlink -f "$self")"
+root="${MIRA_SPEECH_ROOT:-$(cd "$(dirname "$self")/.." && pwd)}"
+export MIRA_SPEECH_ROOT="$root"
+export MIRA_PI_ROOT="${MIRA_SPEECH_NO_LISTENER:-$root/.no-listener}"
+export MIRA_MACHINE=speech
+export MIRA_CONFIG="${MIRA_CONFIG:-$HOME/.config/mira-speech/speech.json}"
+exec "$root/bin/mira" "$@"

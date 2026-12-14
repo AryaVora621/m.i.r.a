@@ -215,7 +215,8 @@
 | stt.engine | kind | str | sherpa-moonshine:sherpa-onnx-moonshine-base-en-int8 | 3..200 chars |  | rebuild | deny | MIRA_STT |  |  |
 | stt.engine | threads | int | 4 | 1..8 | threads | rebuild | deny | MIRA_THREADS |  |  |
 | stt.engine | warm | bool | true |  |  | live | deny |  |  | literal |
-| stt.faster_whisper | compute | enum | int8 | int8,int8_float32,int16,float32 |  | rebuild | deny | MIRA_STT_COMPUTE |  |  |
+| stt.faster_whisper | compute | enum | int8 | int8,int8_float32,int16,float32,float16,int8_float16 |  | rebuild | deny | MIRA_STT_COMPUTE |  |  |
+| stt.faster_whisper | device | enum | cpu | cpu,cuda,auto |  | rebuild | deny |  |  | literal |
 | stt.faster_whisper | beam | int | 1 | 1..5 | beams | live | deny | MIRA_STT_BEAM |  |  |
 | stt.faster_whisper | prompt | str | Vocabulary: Mira, Hermes, 3D printers, Sovol SV08, Onshape, OrcaSlicer, slicer, vault, timer, calendar, YouTube Music. | 0..1000 chars |  | live | deny | MIRA_STT_PROMPT |  |  |
 | stt.faster_whisper | hotwords | str |  | 0..400 chars |  | live | deny | MIRA_STT_HOTWORDS |  |  |
@@ -229,6 +230,7 @@
 | tts.engine | threads | int | 4 | 1..8 | threads | rebuild | deny | MIRA_TTS_THREADS |  |  |
 | tts.engine | max_loaded | int | 2 | 1..3 | models | live | deny |  |  | literal |
 | tts.engine | warm | bool | true |  |  | live | deny |  |  | literal |
+| tts.kokoro | provider | enum | cpu | cpu,cuda |  | rebuild | deny |  |  | literal |
 | tts.piper | length_scale | float | 1 | 0.5..2 | x | rebuild | deny | MIRA_TTS_LENGTH_SCALE |  |  |
 | voices.catalog | rescan_s | float | 300 | 30..3600 | s | live | deny |  |  | literal |
 | voices.catalog | featured | list[str] | ["amy", "jenny", "lessac", "kristin", "hfc_female"] | 0..20 items |  | live | deny |  |  | literal |

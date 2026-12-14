@@ -1,0 +1,29 @@
+# /etc/systemd/system/mira-brain.service on nano (2026-12-14): mira-brain, the voice fast lane (warm `claude -p`, haiku,
+# effort low), on 127.0.0.1:8771 only. It runs as user agent because that account holds the logged-in Claude Code
+# CLI Hermes uses (its credentials are never copied or moved). A system unit with User=, so nothing is written under
+# agent's own systemd folder; state and the log live in /var/lib/mira-brain and /var/log/mira-brain. The code is a
+# root-owned copy in /opt/mira-brain (install-nano.sh). Rollback: systemctl disable --now mira-brain; the listener's
+# brain.fast falls back to Hermes on a refused connection.
+[Unit]
+Description=mira-brain: Mira's fast voice brain (warm Claude Code, haiku) on 127.0.0.1:8771
+After=network-online.target agent-os.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+Environment=HOME=/home/agent
+Environment=PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin
+StateDirectory=mira-brain
+LogsDirectory=mira-brain
+WorkingDirectory=/var/lib/mira-brain
+ExecStart=/usr/bin/python3 -B /opt/mira-brain/brain/brain.py serve --config /home/agent/.config/mira-brain/config.json
+Restart=always
+RestartSec=10
+Nice=5
+# Three warm processes (one spare, two conversations) are about 300 MB each.
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

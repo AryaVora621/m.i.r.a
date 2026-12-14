@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Audio helper for the wall on nano: duck music under Mira's voice, speak a wav, report the output.
+
+  mira-audio duck | unduck | say FILE.wav | say-stream RATE [CHANNELS] | status | speaker-default
+
+The same commands, output and exit codes as the Pi's PipeWire version (agentic-os pi/deploy/mira-audio), for the one
+sound server nano has: the seat's PulseAudio, which runs as user claude (the wall kiosk's desktop session) and owns the
+USB mic and the Bluetooth speaker. User mira reaches it through the shared socket /run/mira-pulse/native (group audio,
+see README.md), so PULSE_SERVER defaults to that socket. Music streams are found by name; `say` plays as its own stream
+(application.name mira-say) that ducking never matches. Exit codes: 0 ok, 2 bad usage or file, 3 no audio output.
+
+Volumes: pactl volumes, like wpctl's, are cube roots of the linear gain, so the duck factor is applied to the volume
+value and the say-volume percentage (a linear factor) is turned into a volume with a cube root.
+
+`say-stream RATE [CHANNELS]` is `say` for a listener that pipes raw 16-bit PCM in: it checks for an output, then replaces
+itself with pacat reading stdin, same stream name, role and say-volume factor as `say`. A small latency target keeps the
+first sound early: pacat's default buffer would hold two seconds of audio before it starts to play.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+os.environ.setdefault("PULSE_SERVER", os.environ.get("MIRA_PULSE_SERVER", "unix:/run/mira-pulse/native"))
+STATE = os.path.join(os.environ["XDG_RUNTIME_DIR"], "mira-audio-duck.json")
+SPEAKER_ENV = os.environ.get("SPEAKER_ENV", "/etc/mira/speaker.env")
+# Mira's speaking level, percent of full stream level; set with mira-say-volume. Missing or bad means full level.
+SAY_VOLUME_FILE = os.environ.get("MIRA_SAY_VOLUME_FILE", "/etc/mira/say-volume")
+NORM = 65536                      # PA_VOLUME_NORM: 100 percent
+DUCK_FACTOR = 0.2 ** (1.0 / 3.0)  # a music stream at 20 percent of its linear level (about -14 dB)
+RAMP_S = 0.2
+RAMP_STEPS = 4
+DUCK_RAMP_S = 0.15
+DUCK_RAMP_STEPS = 3
+LATENCY_MS = int(os.environ.get("MIRA_AUDIO_LATENCY_MS", "100"))
+# Streams whose names contain one of these are "music". Override with MIRA_AUDIO_MUSIC.
+MUSIC = [m for m in os.environ.get("MIRA_AUDIO_MUSIC", "mpv,uxplay,snapclient").lower().split(",") if m]
+# A default sink with one of these names is no real output (PulseAudio's placeholder when no card is present).
+NO_OUTPUT = ("auto_null",)
+
+
+def run(*cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ""
+    return r.returncode, r.stdout
+
+
+def say_factor():
+    """Linear factor from the say-volume file, clamped to 3..100 percent; 1.0 when unreadable."""
+    try:
+        pct = float(open(SAY_VOLUME_FILE, encoding="utf-8").read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 1.0
+    if pct != pct:
+        return 1.0
+    return max(3.0, min(100.0, pct)) / 100.0
+
+
+def say_volume():
+    """The pacat/paplay volume (0..65536, cubic) that plays a stream at say_factor() of its linear level."""
+    return int(round(NORM * say_factor() ** (1.0 / 3.0)))
+
+
+def pinned_mac():
+    try:
+        for line in open(SPEAKER_ENV, encoding="utf-8"):
+            if line.startswith("SPEAKER_MAC="):
+                return line.split("=", 1)[1].strip().upper()
+    except OSError:
+        pass
+    return ""
+
+
+def pactl_json(*what):
+    rc, out = run("pactl", "-f", "json", *what)
+    if rc != 0:
+        return []
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def sink_names():
+    return [s.get("name", "") for s in pactl_json("list", "sinks")]
+
+
+def first_volume(vol):
+    """The first channel's volume as a fraction of 100 percent, or None."""
+    if not isinstance(vol, dict):
+        return None
+    for ch in vol.values():
+        try:
+            return int(ch["value"]) / NORM
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def music_streams(inputs):
+    res = {}
+    for s in inputs:
+        p = s.get("properties", {})
+        name = " ".join(str(p.get(k, "")) for k in ("application.name", "application.process.binary", "media.name")).lower()
+        if "mira-say" in name:
+            continue
+        if any(m in name for m in MUSIC):
+            v = first_volume(s.get("volume"))
+            if v is not None:
+                res[int(s["index"])] = v
+    return res
+
+
+def default_sink():
+    rc, out = run("pactl", "get-default-sink")
+    name = out.strip() if rc == 0 else ""
+    if not name or name.startswith(NO_OUTPUT) or name not in sink_names():
+        return None
+    return name
+
+
+def set_volumes(pairs):
+    """[(index, volume fraction)] set together: one pactl per stream, all started before any is waited for."""
+    procs = []
+    for idx, v in pairs:
+        try:
+            procs.append(subprocess.Popen(["pactl", "set-sink-input-volume", str(idx), str(int(round(v * NORM)))],
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        except OSError:
+            pass
+    for p in procs:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def load_state():
+    try:
+        return {int(k): float(v) for k, v in json.load(open(STATE)).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(d):
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({str(k): v for k, v in d.items()}, f)
+    os.replace(tmp, STATE)
+
+
+def ramp(moves, steps=RAMP_STEPS, total_s=RAMP_S):
+    """moves: {index: (from, to)}; reach the target in about `total_s` seconds. Nothing to move returns at once."""
+    if not moves:
+        return
+    for i in range(1, steps + 1):
+        t0 = time.monotonic()
+        set_volumes([(idx, a + (b - a) * i / steps) for idx, (a, b) in moves.items()])
+        left = total_s / steps - (time.monotonic() - t0)
+        if left > 0 and i < steps:
+            time.sleep(left)
+
+
+def cmd_duck():
+    state = load_state()
+    moves = {}
+    for idx, v in music_streams(pactl_json("list", "sink-inputs")).items():
+        if idx in state:
+            continue
+        state[idx] = v
+        moves[idx] = (v, v * DUCK_FACTOR)
+    save_state(state)
+    ramp(moves, DUCK_RAMP_STEPS, DUCK_RAMP_S)
+    return 0
+
+
+def cmd_unduck():
+    state = load_state()
+    live = music_streams(pactl_json("list", "sink-inputs"))
+    moves = {idx: (live[idx], orig) for idx, orig in state.items() if idx in live}
+    ramp(moves)
+    save_state({})
+    return 0
+
+
+def stream_args():
+    return ["--client-name=mira-say", "--property=application.name=mira-say", "--property=media.role=event",
+            "--volume=%d" % say_volume(), "--latency-msec=%d" % LATENCY_MS]
+
+
+def cmd_say(path):
+    if not path or not os.path.isfile(path):
+        print("mira-audio: no such file: %s" % path, file=sys.stderr)
+        return 2
+    if default_sink() is None:
+        print("mira-audio: no audio output (no default sink in PulseAudio)", file=sys.stderr)
+        return 3
+    try:
+        return subprocess.run(["paplay", *stream_args(), path], timeout=300).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+
+
+def cmd_say_stream(rate, channels):
+    """Raw s16 PCM on stdin to the speaker, as the `mira-say` stream. Never returns when pacat starts (exec)."""
+    try:
+        rate, channels = int(rate), int(channels)
+    except (TypeError, ValueError):
+        rate = channels = 0
+    if not (8000 <= rate <= 96000 and channels in (1, 2)):
+        print("usage: mira-audio say-stream RATE [CHANNELS]  (RATE 8000..96000, CHANNELS 1 or 2)", file=sys.stderr)
+        return 2
+    if default_sink() is None:
+        print("mira-audio: no audio output (no default sink in PulseAudio)", file=sys.stderr)
+        return 3
+    argv = ["pacat", "--playback", "--raw", "--rate=%d" % rate, "--channels=%d" % channels, "--format=s16le",
+            *stream_args()]
+    try:
+        os.execvp("pacat", argv)
+    except OSError:
+        return 1
+
+
+def cmd_status():
+    name = default_sink()
+    mac = pinned_mac()
+    under = mac.replace(":", "_")
+    bt = [n for n in sink_names() if n.startswith("bluez_sink.")]
+    vol, muted = None, False
+    if name is not None:
+        rc, out = run("pactl", "get-sink-volume", name)
+        m = re.search(r":\s*(\d+)\s*/", out) if rc == 0 else None
+        vol = round(int(m.group(1)) / NORM, 2) if m else None
+        rc, out = run("pactl", "get-sink-mute", name)
+        muted = rc == 0 and "yes" in out
+    print(json.dumps({
+        "sink": name,
+        "is_speaker": bool(name and name.startswith("bluez_sink.")),
+        "speaker_pinned": bool(mac),
+        "connected": bool(mac) and any(under in n for n in bt),
+        "volume": vol,
+        "muted": muted,
+        "ducked": bool(load_state()),
+    }))
+    return 0
+
+
+def cmd_speaker_default():
+    """Make the pinned speaker's sink the default. Used by mira-bt-pair; exit 1 if it has no sink yet."""
+    mac = pinned_mac().replace(":", "_")
+    if not mac:
+        return 1
+    for n in sink_names():
+        if mac in n:
+            return run("pactl", "set-default-sink", n)[0]
+    return 1
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "duck":
+        return cmd_duck()
+    if cmd == "unduck":
+        return cmd_unduck()
+    if cmd == "say":
+        return cmd_say(argv[2] if len(argv) > 2 else "")
+    if cmd == "say-stream":
+        return cmd_say_stream(argv[2] if len(argv) > 2 else "", argv[3] if len(argv) > 3 else "1")
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "speaker-default":
+        return cmd_speaker_default()
+    print("usage: mira-audio duck | unduck | say FILE.wav | say-stream RATE [CHANNELS] | status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

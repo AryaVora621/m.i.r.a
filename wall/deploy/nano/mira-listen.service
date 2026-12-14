@@ -1,0 +1,29 @@
+# User service for the `mira` account on nano (2026-12-14); the Pi's is wall/deploy/mira-listen.service. Install to
+# ~mira/.config/systemd/user/. The real ExecStart and the core.unit_* values come from the drop-in that
+# `mira unit apply` renders (mira-listen.service.d/mira.conf); the ExecStart here is the Pi's fallback line.
+# No PipeWire: nano's sound server is the seat's PulseAudio (user claude), reached through the shared socket below,
+# and the mic is read by /usr/local/bin/mira-record, which waits for the USB mic instead of failing (README.md).
+[Unit]
+Description=Mira wall listener (wake word, then speech, brain and voice, all on nano)
+After=network-online.target mira-speech.service
+Wants=mira-speech.service
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/mira/listen.env
+Environment=PULSE_SERVER=unix:/run/mira-pulse/native
+ExecStart=%h/mira-listen/venv/bin/python %h/mira-listen/mira_listen.py \
+  --kws-dir %h/mira-listen/kws \
+  --vad-model %h/mira-listen/models/silero_vad.onnx \
+  --speech-token-file %h/.config/mira/speech.token \
+  --hermes-key-file %h/.config/mira/hermes_api_key \
+  --voice-token-file %h/.config/mira/voice_token \
+  --music-auth-file %h/.config/mira/music_auth.json
+Restart=always
+RestartSec=3
+MemoryMax=200M
+CPUQuota=40%
+Nice=5
+
+[Install]
+WantedBy=default.target

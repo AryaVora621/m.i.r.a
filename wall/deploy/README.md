@@ -1,5 +1,8 @@
 # Pi install for mira-listen (not done yet)
 
+Since 2026-12-14 the whole voice path (listener, speech server on the GPU, mira-brain) runs on nano: see
+`nano/README.md`. This page is the Pi's install, kept for rollback (`mira deploy pi`).
+
 Prerequisites: workstream C reports PipeWire, the USB mic and the speaker working, and `/usr/local/bin/mira-audio`
 (`duck`, `unduck`, `say FILE.wav`, `status`) exists. The Mac mini speech server must answer
 `curl http://100.77.98.89:8765/health` from the Pi (the mini's Tailscale address: the server binds only loopback and that address, so the Pi must be on the tailnet; the bearer token is never sent over the LAN). Run as root or with sudo unless a line says `as mira`.

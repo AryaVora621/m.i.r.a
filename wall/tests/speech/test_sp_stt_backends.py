@@ -229,6 +229,34 @@ def test_faster_whisper_signature_is_the_rebuild_class_setting_only():
     ctx = FakeCtx("speech")
     cfg = cfg_for(fw.SPEC)
     p = fw.SPEC.create(ctx, cfg)
-    assert p.signature() == ("int8",)
+    assert p.signature() == ("int8", "cpu")
     p.apply({"prompt": "x"}, cfg.replace(prompt="x", beam=3))
-    assert p.signature() == ("int8",)                               # live knobs never force a rebuild
+    assert p.signature() == ("int8", "cpu")                         # live knobs never force a rebuild
+
+
+def test_faster_whisper_device_reaches_the_library_and_defaults_to_cpu(tmp_path, fake_fw):
+    fw.load_model("faster-whisper:base.en", tmp_path, 2, {})
+    assert fake_fw["init"][1]["device"] == "cpu"
+    fw.load_model("faster-whisper:base.en", tmp_path, 2, {"device": "cuda", "compute": "float16"})
+    _, kw = fake_fw["init"]
+    assert kw["device"] == "cuda" and kw["compute_type"] == "float16"
+
+
+def test_faster_whisper_plugin_passes_its_device_knob_and_logs_the_device(tmp_path, fake_fw, caplog):
+    ctx = FakeCtx("speech")
+    p = fw.SPEC.create(ctx, cfg_for(fw.SPEC, device="cuda", compute="int8_float16"))
+    with caplog.at_level("INFO", logger="mira.stt.faster_whisper"):
+        m = p.load("faster-whisper:small.en", tmp_path, 4, {})
+    assert fake_fw["init"][1]["device"] == "cuda" and m.device == "cuda"
+    assert "faster-whisper small.en loaded on cuda (compute int8_float16)" in caplog.text
+
+
+def test_faster_whisper_device_is_a_rebuild_class_setting():
+    knobs = {k.name: k for k in fw.SPEC.knobs}
+    assert knobs["device"].applies == "rebuild" and knobs["device"].default == "cpu"
+    assert set(knobs["device"].choices) == {"cpu", "cuda", "auto"}
+    assert {"float16", "int8_float16"} <= set(knobs["compute"].choices)
+    ctx = FakeCtx("speech")
+    p = fw.SPEC.create(ctx, cfg_for(fw.SPEC))
+    p.rebuild(cfg_for(fw.SPEC, device="cuda"))
+    assert p.signature() == ("int8", "cuda")

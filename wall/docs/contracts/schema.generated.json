@@ -5520,7 +5520,9 @@
        "int8",
        "int8_float32",
        "int16",
-       "float32"
+       "float32",
+       "float16",
+       "int8_float16"
       ],
       "applies": "rebuild",
       "agent": "deny",
@@ -5530,6 +5532,33 @@
       "secret": false,
       "arg": null,
       "env": "MIRA_STT_COMPUTE",
+      "topic": "hearing",
+      "spoken": "",
+      "effect": "",
+      "phrases": [],
+      "nullable": false
+     },
+     {
+      "name": "device",
+      "type": "enum",
+      "default": "cpu",
+      "description": "Where the Whisper model runs: cpu, cuda (a GPU, with a CUDA build of CTranslate2) or auto (the GPU when one is usable); takes effect when the model is rebuilt.",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "choices": [
+       "cpu",
+       "cuda",
+       "auto"
+      ],
+      "applies": "rebuild",
+      "agent": "deny",
+      "agent_min": null,
+      "agent_max": null,
+      "agent_step": null,
+      "secret": false,
+      "arg": null,
+      "env": null,
       "topic": "hearing",
       "spoken": "",
       "effect": "",
@@ -5954,7 +5983,34 @@
     "core": false,
     "toggle": "restart",
     "default_enabled": true,
-    "knobs": []
+    "knobs": [
+     {
+      "name": "provider",
+      "type": "enum",
+      "default": "cpu",
+      "description": "Where Kokoro voices run: cpu, or cuda on a GPU (needs the CUDA onnxruntime); takes effect when a voice model is rebuilt.",
+      "unit": "",
+      "min": null,
+      "max": null,
+      "choices": [
+       "cpu",
+       "cuda"
+      ],
+      "applies": "rebuild",
+      "agent": "deny",
+      "agent_min": null,
+      "agent_max": null,
+      "agent_step": null,
+      "secret": false,
+      "arg": null,
+      "env": null,
+      "topic": "voice",
+      "spoken": "",
+      "effect": "",
+      "phrases": [],
+      "nullable": false
+     }
+    ]
    },
    {
     "name": "tts.piper",

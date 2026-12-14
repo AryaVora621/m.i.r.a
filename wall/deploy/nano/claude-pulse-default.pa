@@ -1,0 +1,8 @@
+# ~claude/.config/pulse/default.pa on nano (installed 2026-12-14 for the Mira voice; README.md, "Audio").
+# The stock config, plus one more socket: the seat's PulseAudio (user claude, the wall kiosk's session) owns the USB mic
+# and the Bluetooth speaker, and user mira (the listener, mira-audio) reaches it through /run/mira-pulse/native.
+# Only members of group audio are let in. .nofail: a missing folder must never stop the desktop's sound server.
+.include /etc/pulse/default.pa
+.nofail
+load-module module-native-protocol-unix socket=/run/mira-pulse/native auth-group=audio auth-group-enable=1 auth-anonymous=0
+.fail

@@ -99,3 +99,24 @@ def test_piper_signature_and_a_rebuild_without_an_engine_just_takes_the_config(m
     assert p.signature() == (1.0,)
     p.rebuild(p.cfg.replace(length_scale=1.5))                     # no "tts" service: nothing else to rebuild
     assert p.signature() == (1.5,) and ctx.all("tts-backend") == [p]
+
+
+def test_kokoro_provider_defaults_to_cpu_and_the_knob_reaches_sherpa(models, sherpa, caplog):
+    tts_kokoro.load_model(models / "kokoro-en-v0_19", 2, {})
+    assert sherpa.configs[-1]["provider"] == "cpu"
+    k = tts_kokoro.SPEC.create(FakeCtx("speech"), cfg_for(tts_kokoro.SPEC, provider="cuda"))
+    with caplog.at_level("INFO", logger="mira.tts.kokoro"):
+        m = k.load(models / "kokoro-en-v0_19", 2, {})
+    assert sherpa.configs[-1]["provider"] == "cuda" and m.provider == "cuda"
+    assert "kokoro kokoro-en-v0_19 loaded on cuda" in caplog.text
+
+
+def test_kokoro_provider_is_a_rebuild_class_setting(models, sherpa):
+    knob = {k.name: k for k in tts_kokoro.SPEC.knobs}["provider"]
+    assert knob.applies == "rebuild" and knob.default == "cpu" and set(knob.choices) == {"cpu", "cuda"}
+    ctx = FakeCtx("speech")
+    k = tts_kokoro.SPEC.create(ctx, cfg_for(tts_kokoro.SPEC))
+    k.start()
+    assert k.signature() == ("cpu",)
+    k.rebuild(k.cfg.replace(provider="cuda"))                      # no "tts" service: nothing else to rebuild
+    assert k.signature() == ("cuda",) and ctx.all("tts-backend") == [k]

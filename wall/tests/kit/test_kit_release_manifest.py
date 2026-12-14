@@ -66,11 +66,15 @@ def literal_references(path: Path) -> set[str]:
 def test_every_repo_file_the_runtime_code_names_is_in_the_pi_manifest():
     data = repo_data_files()
     pi = shipped("pi")
+    # mirakit also runs on nano's speech server: unitgen names the speech unit's drop-in template, which only the
+    # speech_nano release ships (it is read there, never on a listener). That one file is exempt; nothing else is.
+    speech_only = {"deploy/mira-speech.dropin.tmpl"} & shipped("speech_nano")
+    carried = pi | speech_only
     missing = []
     for path in runtime_sources():
         for ref in literal_references(path):
             rel = data.get(ref)
-            if rel and rel not in pi and not any(rel.startswith(p + "/") for p in pi):
+            if rel and rel not in carried and not any(rel.startswith(p + "/") for p in carried):
                 missing.append(f"{path.relative_to(WALL).as_posix()} names {ref!r} ({rel}), which no release carries")
     assert not missing, "\n".join(sorted(set(missing)))
 
