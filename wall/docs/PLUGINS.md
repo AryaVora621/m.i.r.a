@@ -318,7 +318,33 @@ Posts the voice state to Agent OS so the wall can draw it.
 | level_step | float | 0.03 | 0.005..0.5 | level | live | deny | Smallest level move worth a post. |
 | post_timeout_s | float | 3 | 0.5..30 | s | live | deny | Seconds one hook post may take. |
 | close_wait_s | float | 20 | 1..120 | s | restart | deny | Seconds close() waits for the queue to drain. |
+| voice_fields | bool | false |  |  | live | deny | Add wake, source and speak_ms to the posts (the wall's monolith reads them). |
 | level_scale | float | 8 | 1..32 | x | live | deny | Ring level is rms times this, capped at 1; the one copy. |
+
+### reporter.level
+
+Streams the live voice level and eight bands to Agent OS for the wall.
+
+- version 1; provides: levelstream; needs: nothing; wants: reporter; reads: reporter.agentos.level_scale, reporter.agentos.token_file; optional; off by default; toggle restart
+
+| key | type | default | bounds | unit | applies | agent | description |
+|---|---|---|---|---|---|---|---|
+| url | str | ws://127.0.0.1:3456/api/hooks/voice-level | 1..200 chars | chars | live | deny | Agent OS level stream (ws:// on this machine; the literal 127.0.0.1, the server binds IPv4 only). |
+| fps | float | 25 | 5..40 | fps | live | deny | Frames a second while a turn is running. |
+| max_fps | float | 30 | 10..40 | fps | live | deny | Most frames a second ever sent (Agent OS refuses above 40). |
+| window_ms | float | 64 | 20..200 | ms | live | deny | Length of the window each frame's bands are measured over. |
+| band_lo_hz | float | 80 | 20..400 | Hz | live | deny | Low edge of the lowest band. |
+| band_hi_hz | float | 8000 | 1000..12000 | Hz | live | deny | High edge of the highest band (kept below the Nyquist rate). |
+| band_floor_db | float | -60 | -100..-10 | dBFS | live | deny | Band RMS that reads 0 (dBFS); raise it to quieten the noise. |
+| band_ceil_db | float | -24 | -60..0 | dBFS | live | deny | Band RMS that reads 1 (dBFS); lower it for livelier bands. |
+| tts_offset_db | float | -6 | -30..30 | dB | live | deny | Added to the reply's band levels before scaling (Kokoro runs about 9 dB hotter than the AGC target). |
+| attack_ms | float | 60 | 5..1000 | ms | live | deny | Time constant of a band rising (63 percent of a step). |
+| release_ms | float | 150 | 5..2000 | ms | live | deny | Time constant of a band falling (63 percent of a step). |
+| max_lag_s | float | 0.3 | 0.05..2 | s | live | deny | A frame later than this is stale and dropped, not sent. |
+| backoff_s | float | 1 | 0.1..30 | s | live | deny | First wait before reconnecting; doubles on each failure. |
+| backoff_max_s | float | 30 | 1..600 | s | live | deny | Longest wait before reconnecting. |
+| connect_timeout_s | float | 1.5 | 0.2..10 | s | live | deny | Seconds a connect and handshake may take. |
+| send_timeout_s | float | 1 | 0.1..10 | s | live | deny | Seconds a send may block before the connection is dropped. |
 
 ### source.pipewire
 

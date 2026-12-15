@@ -24,7 +24,7 @@ KNOBS = {f"{s.name}.{k.name}": (s, k) for s in lp.specs() for k in s.knobs}
 
 # Loop and reporter attributes that are new in the plugin engine: they have a knob `arg` but no v1 flag.
 # Plugins that exist only in the plugin engine: v1 reads none of their keys (control.http, and the five quick-answer intents).
-NEW_PLUGINS = ("brain.fast.", "control.http.", "intent.time.", "intent.weather.", "intent.school.", "intent.calendar.", "intent.printers.", "intent.screens.")
+NEW_PLUGINS = ("brain.fast.", "control.http.", "intent.time.", "intent.weather.", "intent.school.", "intent.calendar.", "intent.printers.", "intent.screens.", "reporter.level.")
 NEW_ARGS = {"followup_wait_s", "followup_seed_chunks", "wake_seed_chunks", "preroll_chunks", "offline_text",
             "level_scale"}
 
@@ -272,6 +272,7 @@ def test_every_knob_default_is_accounted_for():
         # first sound sooner (2026-11-15): a player opened during synthesis and fed raw audio, a shorter duck wait, a cache
         # of short lines and an optional hard cut of the first chunk
         "playback.miraaudio.stream_play", "playback.miraaudio.stream_rate", "playback.miraaudio.stream_lag_s",
+        "reporter.agentos.voice_fields",  # wake, source and speak_ms for the wall (2026-12-14); nothing in v1 reads it
         "playback.miraaudio.duck_wait_s", "playback.miraaudio.stream_drain_s", "tts.remote.cache_items",
         "tts.remote.cache_ttl_s", "tts.remote.cache_max_chars", "tts.remote.warm_lines", "tts.remote.first_chunk_hard_cut",
     }

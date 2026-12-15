@@ -334,6 +334,10 @@ class Speaker:
         self.first_fed_at = None
         self.first_audio_at = None
         self.spoken = []            # the chunk texts that were played
+        self.fed_chars = 0          # characters handed to synthesis, for the length estimate below
+        self.heard_chars = 0        # characters of the clips already made
+        self.heard_s = 0.0          # their total length
+        self.speak_ms = 0           # the best known total length sent to the reporter, only ever raised
         self._duck = None
         self._synth = None
         self._play = None
@@ -349,6 +353,7 @@ class Speaker:
                 self.first_fed_at = time.monotonic()
                 self._begin()
             self.fed += 1
+            self.fed_chars += len(text)
         self.inq.put(text)
 
     def end(self):
@@ -398,6 +403,20 @@ class Speaker:
             log(f"stream open failed: {type(e).__name__}")
             return None
 
+    def _note_length(self, ch, wav):
+        """Tell the reporter how long the reply is, as far as known: the clips made so far plus the chunks fed but not
+        yet made, at the speech rate measured on the clips so far. Chunks stream in, so it is only ever raised."""
+        self.heard_chars += len(ch)
+        self.heard_s += wav_seconds(wav)
+        est = self.heard_s
+        if self.heard_chars and self.heard_s > 0:
+            est += max(0, self.fed_chars - self.heard_chars) * self.heard_s / self.heard_chars
+        ms = int(est * 1000)
+        set_ms = getattr(self.lis.rep, "set_speak_ms", None)
+        if set_ms is not None and ms > self.speak_ms:
+            self.speak_ms = ms
+            set_ms(ms)
+
     def _stream_chunk(self, stream, ch, wav, pcm):
         """Hand one chunk to the stream with its level and caption events (what `_say_file` does for a clip)."""
         lis, t = self.lis, self.t
@@ -422,6 +441,7 @@ class Speaker:
                 if item is None or not t.live:
                     break
                 ch, wav = item
+                self._note_length(ch, wav)  # before the speaking post, so the first one already carries it
                 if not self.started:
                     if self._duck is not None:
                         self._duck.join(timeout=self.duck_wait_s)

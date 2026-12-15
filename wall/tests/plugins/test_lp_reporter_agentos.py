@@ -151,7 +151,8 @@ def test_plugin_provides_reporter_and_live_knobs_apply(hook, token):
         "url": ("http://127.0.0.1:1/x", lambda p: r.url), "token_file": ("/t", lambda p: r.token_file),
         "error_hold": (2.0, lambda p: r.error_hold), "min_gap": (0.3, lambda p: r.MIN_GAP),
         "level_gap": (0.4, lambda p: r.LEVEL_GAP), "level_step": (0.1, lambda p: r.LEVEL_STEP),
-        "post_timeout_s": (5.0, lambda p: r.post_timeout_s), "level_scale": (4.0, lambda p: r.level_scale)})
+        "post_timeout_s": (5.0, lambda p: r.post_timeout_s), "level_scale": (4.0, lambda p: r.level_scale),
+        "voice_fields": (True, lambda p: r.voice_fields)})
     assert {k.name for k in SPEC.knobs if k.applies == "restart"} == {"close_wait_s"}
     plugin.stop()
     ctx.release_all()

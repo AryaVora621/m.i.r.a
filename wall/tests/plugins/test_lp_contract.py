@@ -14,7 +14,7 @@ SPECS = H.lp.specs()
 NAMES = [s.name for s in SPECS]
 EXPECTED = ["agc.mic", "brain.fast", "brain.hermes", "control.http", "gate.wake", "intent.calendar", "intent.music",
             "intent.printers", "intent.school", "intent.screens", "intent.time", "intent.weather", "loop.turns", "mute.zero",
-            "persona.file", "playback.miraaudio", "reporter.agentos", "source.pipewire", "source.wav", "speech.link",
+            "persona.file", "playback.miraaudio", "reporter.agentos", "reporter.level", "source.pipewire", "source.wav", "speech.link",
             "stt.remote", "tts.remote", "vad.silero", "wake.kws"]
 
 
@@ -75,7 +75,7 @@ def _stub_control(monkeypatch):
 
 
 def test_the_twenty_four_specs_are_unique_and_listed():
-    assert sorted(NAMES) == EXPECTED and len(set(NAMES)) == 24
+    assert sorted(NAMES) == EXPECTED and len(set(NAMES)) == 25
     assert all(isinstance(s, PluginSpec) and s.machine == "listener" for s in SPECS)
     assert all(s.kind == s.name.split(".")[0] for s in SPECS)
 
@@ -124,7 +124,7 @@ def test_provider_rules():
         if svc not in MULTI_SERVICES:
             assert len(names) == 1, (svc, names)  # two enabled providers of an exclusive service
     assert H.spec_named("source.wav").default_enabled is False and H.spec_named("control.http").default_enabled is False
-    assert H.spec_named("brain.fast").default_enabled is False
+    assert H.spec_named("brain.fast").default_enabled is False and H.spec_named("reporter.level").default_enabled is False
     # every required listener service has an enabled provider by default
     for svc in REQUIRED_LISTENER:
         assert svc in providers, svc
@@ -134,7 +134,7 @@ def test_provider_rules():
     quick = ["intent.calendar", "intent.printers", "intent.school", "intent.time", "intent.weather"]
     # intent.screens is optional too, and the one intent that is on by default: it only acts on a clear screen request.
     # brain.fast is optional and off by default: a failure there must never take the listener down, and Hermes answers.
-    assert sorted(s.name for s in SPECS if not s.required) == sorted(["control.http", "intent.screens", "brain.fast"] + quick)
+    assert sorted(s.name for s in SPECS if not s.required) == sorted(["control.http", "intent.screens", "brain.fast", "reporter.level"] + quick)
     assert all(not H.spec_named(n).default_enabled for n in quick)
     assert H.spec_named("intent.screens").default_enabled is True
     # control.http is restart class: the CLI that would enable it needs the API it starts (stage.verify defect 5)

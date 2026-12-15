@@ -150,6 +150,7 @@ class PcmStream:
             self.pending.append((text, wav))
         with a._say_lock:
             a._audible_until = max(a._audible_until, start + a.output_latency_s + dur)
+        a.note_levels(pcm, self.rate, self.channels, start + a.output_latency_s)
         self.chunks += 1
         self._q.put((text, wav, pcm))
         th = threading.Thread(target=a._follow, daemon=True, name="mira-follow", args=(
@@ -233,6 +234,7 @@ class MiraAudio:
         self.duck_wait_s, self.stream_drain_s, self.stream_retry_s = duck_wait_s, stream_drain_s, stream_retry_s
         self._stream_off_until = 0.0  # a say-stream that would not start (an older mira-audio) is not tried again before this
         self.chunk_timing = ChunkTiming(chunk_margin_s)  # shared by every reply's speaker: it learns from overlaps
+        self.levels = lambda: None  # the reporter.level stream when it is on (set by the plugin; a plain callable here)
         self._audible_until = 0.0  # monotonic time the clip ahead should stop being heard (caption clock, see say_file)
         self._stop_gen = 0         # bumped by stop(): a `say` that was starting when it ran is ended as soon as it exists
         self.minute_of_day = local_minute  # injectable so a test can pick the hour
@@ -326,6 +328,21 @@ class MiraAudio:
         self._stream_off_until = time.monotonic() + self.stream_retry_s
         log(f"mira-audio say-stream did not start (rc {rc}): playing clip by clip for {int(self.stream_retry_s)} s")
 
+    def note_levels(self, pcm, rate, channels, audible_at):
+        """Hand the reply audio to the level stream for the moment it is audible. The stream only queues it (bounded,
+        no analysis here), and a failure of any kind is the wall's loss, never the voice's."""
+        try:
+            lv = self.levels()
+            if lv is not None:
+                lv.schedule_tts(pcm, rate, channels, audible_at)
+        except Exception as e:
+            log(f"level stream hand-off failed: {type(e).__name__}")
+
+    def note_wav_levels(self, wav, audible_at):
+        got = wav_pcm(wav)
+        if got is not None:
+            self.note_levels(got[0], got[1], got[2], audible_at)
+
     def _night_pcm(self, pcm):
         """`pcm` scaled by night_gain inside the night window, otherwise as it is."""
         if not (self.night_window and in_window(self.night_window, self.minute_of_day())):
@@ -396,6 +413,7 @@ class MiraAudio:
             cap_t0 = max(t0 + self.output_latency_s, self._audible_until)
             self._audible_until = cap_t0 + dur
 
+        self.note_wav_levels(wav, cap_t0)
         th = threading.Thread(target=self._follow, daemon=True, args=(done, wav, t0, cap_t0, captions, on_caption, set_level))
         th.start()
         rc = None
@@ -437,6 +455,7 @@ class PlaybackMiraaudio(PluginBase):
 
     def start(self):
         self.audio = MiraAudio()
+        self.audio.levels = lambda: self.ctx.get("levelstream", None)
         self._sync(self.cfg)
         self.ctx.provide("playback", self.audio)
 

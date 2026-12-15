@@ -164,7 +164,24 @@
 | reporter.agentos | level_step | float | 0.03 | 0.005..0.5 | level | live | deny |  |  | literal |
 | reporter.agentos | post_timeout_s | float | 3 | 0.5..30 | s | live | deny |  |  | literal |
 | reporter.agentos | close_wait_s | float | 20 | 1..120 | s | restart | deny |  |  | literal |
+| reporter.agentos | voice_fields | bool | false |  |  | live | deny |  |  | literal |
 | reporter.agentos | level_scale | float | 8 | 1..32 | x | live | deny |  |  | literal |
+| reporter.level | url | str | ws://127.0.0.1:3456/api/hooks/voice-level | 1..200 chars | chars | live | deny |  |  | literal |
+| reporter.level | fps | float | 25 | 5..40 | fps | live | deny |  |  | literal |
+| reporter.level | max_fps | float | 30 | 10..40 | fps | live | deny |  |  | literal |
+| reporter.level | window_ms | float | 64 | 20..200 | ms | live | deny |  |  | literal |
+| reporter.level | band_lo_hz | float | 80 | 20..400 | Hz | live | deny |  |  | literal |
+| reporter.level | band_hi_hz | float | 8000 | 1000..12000 | Hz | live | deny |  |  | literal |
+| reporter.level | band_floor_db | float | -60 | -100..-10 | dBFS | live | deny |  |  | literal |
+| reporter.level | band_ceil_db | float | -24 | -60..0 | dBFS | live | deny |  |  | literal |
+| reporter.level | tts_offset_db | float | -6 | -30..30 | dB | live | deny |  |  | literal |
+| reporter.level | attack_ms | float | 60 | 5..1000 | ms | live | deny |  |  | literal |
+| reporter.level | release_ms | float | 150 | 5..2000 | ms | live | deny |  |  | literal |
+| reporter.level | max_lag_s | float | 0.3 | 0.05..2 | s | live | deny |  |  | literal |
+| reporter.level | backoff_s | float | 1 | 0.1..30 | s | live | deny |  |  | literal |
+| reporter.level | backoff_max_s | float | 30 | 1..600 | s | live | deny |  |  | literal |
+| reporter.level | connect_timeout_s | float | 1.5 | 0.2..10 | s | live | deny |  |  | literal |
+| reporter.level | send_timeout_s | float | 1 | 0.1..10 | s | live | deny |  |  | literal |
 | source.pipewire | record_bin | str | pw-record | 1..200 chars | chars | restart | deny |  |  | literal |
 | source.pipewire | queue_chunks | int | 600 | 50..3000 | chunks(100ms) | restart | deny |  |  | literal |
 | source.wav | path | path |  |  |  | restart | deny |  | --wav |  |

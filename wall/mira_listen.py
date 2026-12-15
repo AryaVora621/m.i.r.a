@@ -184,6 +184,7 @@ class Listener:
     playback = _Svc("playback")
     rep = _Svc("reporter")
     agc = _Svc("agc")
+    levels = _Svc("levelstream")
     mute = _Svc("mute")
     vadf = _Svc("vad")
     intents = _Svc("intent", many=True)
@@ -284,9 +285,17 @@ class Listener:
             c = self.agc.process(c)
             if report_level:
                 self.rep.set_level(self.agc.level)
+                self._feed_levels(c, self.agc.speech)
         elif report_level:
             self.rep.set_level(min(1.0, float(np.sqrt(np.mean(c ** 2))) * self.a.level_scale))
+            self._feed_levels(c, True)
         return c
+
+    def _feed_levels(self, c, speech):
+        """The post-AGC chunk to the level stream (a bounded queue append; the stream does its own analysis)."""
+        lv = self.levels
+        if lv is not None:
+            lv.feed_mic(c, speech)
 
     def _reset_vad(self):
         self.vad = self.vadf.new()
@@ -405,6 +414,9 @@ class Listener:
             except Exception as e:
                 log(f"stop playback failed: {type(e).__name__}")
         self.rep.set_level(0.0)
+        lv = self.levels
+        if lv is not None:
+            lv.clear_tts()  # her scheduled frames are for sound that will now never be heard
         self._unduck(t)
 
     def _cancel_word(self, text, interrupted):
@@ -668,6 +680,9 @@ class Listener:
                         self._mark("barge", f"cancelled while {phase}")
                         self.cancel_turn(t)
                         self._turn = None
+                    mark_wake = getattr(self.rep, "mark_wake", None)
+                    if mark_wake is not None:
+                        mark_wake()  # the monolith's one-shot: this listening post is the first after the wake word
                     self.rep.update("listening")
                     # The keyword fires just after the word ends, so a short pre-roll catches an
                     # "in one breath" request without dragging in much of the word itself.

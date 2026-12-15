@@ -3,6 +3,12 @@ VoiceReporter (copied) with the five knob-fed constructor parameters of spec 4.4
 
 FIXED: the post body {state, level, heard, reply, at, mic}, LEVEL_STATES = ("listening", "speaking"), the queue and
 coalescing rules, and the error hold that delays the next state post.
+
+Voice fields (knob `voice_fields`, off by default so the posts stay exactly v1's; on in nano's mira.json): the three optional extras
+Agent OS reads for the wall's monolith. `wake: true` rides on the first post after the wake word (one shot, never on a
+level-only repeat), `source` ("mic" while listening, "tts" while speaking) goes on every listening and speaking post
+because Agent OS drops it when the state changes unless it is resent, and `speak_ms` (the reply audio's length) goes on
+the speaking posts once the speaker knows it. Older posts without them keep working on the server.
 """
 
 import json
@@ -32,12 +38,18 @@ class VoiceReporter:
     LEVEL_STATES = ("listening", "speaking")
     LEVEL_STEP = 0.03  # smaller moves than this are not worth a post
 
+    SOURCES = {"listening": "mic", "speaking": "tts"}
+
     def __init__(self, url, token_file, error_hold=4.0, min_gap=0.5, level_gap=0.2, level_step=0.03,
-                 post_timeout_s=3.0, close_wait_s=20.0):
+                 post_timeout_s=3.0, close_wait_s=20.0, voice_fields=False):
         self.url, self.token_file, self.error_hold = url, token_file, error_hold
         # Instance attributes shadow the class constants, which stay as the v1 defaults.
         self.MIN_GAP, self.LEVEL_GAP, self.LEVEL_STEP = min_gap, level_gap, level_step
         self.post_timeout_s, self.close_wait_s = post_timeout_s, close_wait_s
+        self.voice_fields = voice_fields
+        self.speak_ms = None  # the reply audio's best known length while the state is `speaking`
+        self._wake_next = False  # mark_wake(): the next post is the first after the wake word
+        self.on_state = []  # observers called with (state, wake) on every update, outside the lock (reporter.level)
         self.q = []
         self.cv = threading.Condition()
         self.last = None  # (state, heard, reply) of the last item enqueued
@@ -50,18 +62,66 @@ class VoiceReporter:
     def set_level(self, v):
         self.level = float(v)
 
-    def update(self, state, heard="", reply="", fast=False):
+    def _notify_state(self, state, wake):
+        for fn in list(self.on_state):
+            try:
+                fn(state, wake)
+            except Exception as e:  # an observer must never break the voice path
+                log(f"state observer failed: {type(e).__name__}")
+
+    def _fields(self, item, state):
+        """The voice fields for a post of `state` (see the module note); nothing when the feature is off."""
+        if not self.voice_fields:
+            return
+        src = self.SOURCES.get(state)
+        if src:
+            item["source"] = src
+        if state == "speaking" and self.speak_ms:
+            item["speak_ms"] = self.speak_ms
+
+    def set_speak_ms(self, ms):
+        """Record the reply audio's best known length. It rides on the next speaking post, and when the state is
+        already speaking and the length changed it is posted at once as a post of its own (the server keeps the last
+        value until the state changes)."""
+        ms = int(ms) if ms and ms > 0 else None
+        with self.cv:
+            changed = ms != self.speak_ms
+            self.speak_ms = ms
+            if not (self.voice_fields and changed and ms and self.last and self.last[0] == "speaking"):
+                return
+            state, heard, reply = self.last
+            item = {"state": state, "level": round(self.level, 3), "heard": heard, "reply": reply}
+            if self.mic:
+                item["mic"] = self.mic
+            self._fields(item, state)
+            self.q.append(item)
+            self.cv.notify()
+
+    def mark_wake(self):
+        """The wake word was just accepted: the next update() carries `wake`, whatever its state or text."""
+        with self.cv:
+            self._wake_next = True
+
+    def update(self, state, heard="", reply="", fast=False, wake=False):
         """`fast` skips the state gap before this post: a caption that follows the voice is due now, and the page's
-        own cue limit (five a second) already protects Agent OS."""
+        own cue limit (five a second) already protects Agent OS. `wake` marks the first post after the wake word."""
         key = (state, heard, reply)
         with self.cv:
-            if key == self.last:
+            wake, self._wake_next = wake or self._wake_next, False
+        self._notify_state(state, wake)
+        with self.cv:
+            if state != "speaking":
+                self.speak_ms = None
+            if key == self.last and not wake:
                 return
             item = {"state": state, "level": round(self.level, 3), "heard": heard, "reply": reply}
             if fast:
                 item["fast"] = True
             if self.mic:
                 item["mic"] = self.mic
+            self._fields(item, state)
+            if wake and self.voice_fields:
+                item["wake"] = True
             if self.q and self.q[-1]["state"] == state and self.last and self.last[0] == state:
                 self.q[-1].update(item)  # text change on a queued item: coalesce
             else:
@@ -92,7 +152,9 @@ class VoiceReporter:
                 due = last_level_at + self.LEVEL_GAP - time.monotonic()
                 lvl = round(self.level, 3)
                 if due <= 0 and abs(lvl - posted["level"]) >= self.LEVEL_STEP:
-                    return dict(posted, level=lvl), True
+                    repeat = dict(posted, level=lvl)
+                    repeat.pop("wake", None)  # a one-shot: a level repeat must not announce the wake again
+                    return repeat, True
                 self.cv.wait(timeout=max(due, 0.05))
 
     def _run(self):
@@ -141,7 +203,7 @@ class ReporterAgentos(PluginBase):
         c = self.cfg
         self.rep = VoiceReporter(c.url, c.token_file, error_hold=c.error_hold, min_gap=c.min_gap,
                                  level_gap=c.level_gap, level_step=c.level_step, post_timeout_s=c.post_timeout_s,
-                                 close_wait_s=c.close_wait_s)
+                                 close_wait_s=c.close_wait_s, voice_fields=c.voice_fields)
         # close() is safe to call twice: the loop's own finally normally closes it first.
         self.rep.level_scale = c.level_scale  # read by agc.mic and playback.miraaudio through their `reads`
         self.ctx.effect(lambda: self.rep.close(wait=True), "voice reporter")
@@ -152,7 +214,7 @@ class ReporterAgentos(PluginBase):
         r = self.rep
         r.url, r.token_file, r.error_hold = cfg.url, cfg.token_file, cfg.error_hold
         r.MIN_GAP, r.LEVEL_GAP, r.LEVEL_STEP = cfg.min_gap, cfg.level_gap, cfg.level_step
-        r.post_timeout_s, r.level_scale = cfg.post_timeout_s, cfg.level_scale
+        r.post_timeout_s, r.level_scale, r.voice_fields = cfg.post_timeout_s, cfg.level_scale, cfg.voice_fields
         # close_wait_s is a restart knob in the table but only read at close(), so keeping it current is harmless.
 
     def status(self):
@@ -182,6 +244,7 @@ SPEC = PluginSpec(
         Knob("post_timeout_s", "float", 3.0, "Seconds one hook post may take.", unit="s", min=0.5, max=30),
         Knob("close_wait_s", "float", 20.0, "Seconds close() waits for the queue to drain.", unit="s", min=1,
              max=120, applies="restart"),
+        Knob("voice_fields", "bool", False, "Add wake, source and speak_ms to the posts (the wall's monolith reads them)."),
         Knob("level_scale", "float", 8.0, "Ring level is rms times this, capped at 1; the one copy.", unit="x",
              min=1, max=32, arg="level_scale"),
     ),

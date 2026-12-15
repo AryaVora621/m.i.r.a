@@ -111,6 +111,22 @@ per-user PipeWire instances of mira and agent load no ALSA or Bluetooth monitor 
    http://127.0.0.1:8771. Agent OS, Hermes, persona and chime were already local and absolute. `intent.music.url` still
    points at the mini, which is offline; there is no music-api on nano.
 
+### Level stream for the wall (reporter.level, 2026-12-14)
+
+The wall's monolith draws a microphone and a voice-reactive waveform from two things the listener sends to Agent OS:
+
+- the usual voice hook post (`POST 127.0.0.1:3456/api/hooks/voice`) now also carries `wake: true` once (the first post after
+  the wake word), `source` ("mic" while listening, "tts" while speaking) and `speak_ms` (the reply audio's length, raised as
+  chunks arrive). Knob `reporter.agentos.voice_fields` (default on) turns the three off.
+- a WebSocket `ws://127.0.0.1:3456/api/hooks/voice-level` (plugin `reporter.level`, off in code, on in nano's mira.json):
+  opened when a turn starts, closed at idle, nothing sent while idle, JSON frames of at most 512 bytes at about 25 a second
+  (`{"t", "source", "level", "bands": [8]}`). Bands are log-spaced 80 Hz to 8 kHz; the scaling, smoothing and every other
+  number are knobs (`docs/KNOBS.md`, module note of `listener_plugins/reporter_level.py`). It uses the stdlib WebSocket
+  client in that module (no new package in the nano venv). A dead Agent OS costs nothing: frames are dropped, the socket
+  reconnects with backoff, each failure kind is logged once a minute (`voice level stream: ...` in the journal).
+- Enable on nano: `mira set reporter.level.enabled=true --offline` (a plugin switch; the file keeps a `.bak`), then a planned
+  `mira restart --offline`.
+
 ## mira-brain (user agent)
 
 `sh ../../brain/deploy/install-nano.sh WALL_DIR` (as claude): code to /opt/mira-brain, config

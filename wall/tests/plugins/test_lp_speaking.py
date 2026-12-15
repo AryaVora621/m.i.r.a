@@ -649,3 +649,23 @@ def test_a_sentence_with_its_first_comma_past_the_limit_is_cut_at_that_comma_not
     text = "Each game, your rating moves toward what the result should have been, based on the rating gap. Beating a stronger player gains more points."
     head, rest = sp.cut_first(text, 60)
     assert head == "Each game, your rating moves toward what the result should have been," and rest.startswith("based on")
+
+
+def test_speaker_tells_the_reporter_the_reply_length_before_the_speaking_post_and_only_raises_it():
+    class Lis(FakeLis):
+        def set_speak_ms(self, ms):
+            self.log.append((self.now(), "len", ms))
+
+    lis, t = Lis(synth_s=0.02, play_s=0.3), FakeTurn()
+    s = _speaker(lis, t, gapless=False)
+    for c in ("First one here.", "Second one.", "Third."):
+        s.feed(c)
+    s.end()
+    s.wait()
+    lens = [e for e in lis.log if e[1] == "len"]
+    posts = [e for e in lis.log if e[1] == "post"]
+    assert lens and lens[0][0] <= posts[0][0]                     # before the speaking post, so it rides on it
+    values = [e[2] for e in lens]
+    assert values == sorted(set(values))                          # only ever raised
+    assert values[-1] == pytest.approx(900, abs=40)               # three clips of 0.3 s, the last one measured
+    assert values[0] > 300                                        # the first estimate already counts the chunks fed
