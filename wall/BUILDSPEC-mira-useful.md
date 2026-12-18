@@ -418,6 +418,12 @@ Every worker returns: files changed, exported signatures, fixture/schema version
 - No power cap. Resource priority, isolation, thermal shutdown and existing cgroup limits remain.
 - Agent View acceptance is not release passage; host off until wall pane ships, start 503 -> offline.
 
+### 9.1b Owner decisions 2026-12-18 (supersede the defaults below)
+
+- **Camera frames to Claude:** "yes and not just request only". Mira may send desk frames to Claude vision on request AND on her own initiative (for example to check a print, a solder job or what he is holding), so Stage 4/6 watch behaviour is allowed, not off-by-default. Keep: a visible on-screen/on-light indicator whenever frames are captured or sent, no frame storage by default, guest mode disables capture, a voice and hardware off switch, and a per-hour cap on unsolicited uploads (set it in Stage 0 config and tell the owner the number).
+- **Quiet hours:** "22:00-07:00 only". Proactive nudges are spoken outside 22:00-07:00 even during focus or music (duck the music), and shown as wall cards only during 22:00-07:00. Timezone America/New_York.
+- **Memory:** "Only when unclear". Save directly when he clearly says remember; confirm only when the intent is unclear; "forget that" always works.
+
 ### 9.2 Remaining owner decisions, with safe defaults
 
 | Decision | Default until decided | Blocks |
