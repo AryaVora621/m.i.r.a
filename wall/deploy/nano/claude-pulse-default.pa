@@ -6,3 +6,10 @@
 .nofail
 load-module module-native-protocol-unix socket=/run/mira-pulse/native auth-group=audio auth-group-enable=1 auth-anonymous=0
 .fail
+
+# The wall plays on the monitor (HDMI). After the 2026-12-17 upgrade the Tegra analog output (no speaker attached)
+# showed up and became the default sink, so Spotify and Mira went silent. Pin HDMI; .nofail so a missing monitor
+# never stops the sound server.
+.nofail
+set-default-sink alsa_output.platform-3510000.hda.hdmi-stereo
+.fail
