@@ -1,0 +1,41 @@
+[Unit]
+Description=Mira private sentence PCM service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=2
+
+[Service]
+Type=simple
+User=mira-tts
+Group=mira-tts
+SupplementaryGroups=video render
+WorkingDirectory=/home/aiserver/tts-mira/app/wall
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+EnvironmentFile=/etc/mira-tts/device.conf
+ExecStart=/home/aiserver/tts-mira/venv/bin/python -m speech.remote_server --config /etc/mira-tts/config.json
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/mira-gpu /var/cache/mira-tts
+CacheDirectory=mira-tts
+MemoryHigh=5G
+MemoryMax=6G
+TasksMax=64
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

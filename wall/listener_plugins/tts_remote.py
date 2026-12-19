@@ -76,11 +76,13 @@ class WavCache:
     def norm(text):
         return " ".join(text.split())
 
-    def key(self, text, voice, speed, peak, pin):
+    def key(self, text, voice, speed, peak, pin, provider="", version="", sample_format=""):
+        # Streaming never caches private answers; these fields support approved fixed phrases.
         t = self.norm(text)
         if not self.on or not t or len(t) > self.max_chars:
             return None
-        return (voice or "", float(speed or 0.0), float(peak or 0.0), bool(pin), t)
+        legacy = (voice or "", float(speed or 0.0), float(peak or 0.0), bool(pin), t)
+        return (provider, version, sample_format) + legacy if provider else legacy
 
     def get(self, key):
         with self.lock:
@@ -134,6 +136,21 @@ class TtsRemote:
         self.chunk_limit, self.max_chunks, self.pin_voice = chunk_limit, max_chunks, pin_voice
         self.first_chunk_chars, self.first_chunk_hard_cut = first_chunk_chars, first_chunk_hard_cut
         self.cache = WavCache(cache_items, cache_ttl_s, cache_max_chars)
+
+    @property
+    def streaming_enabled(self):
+        router = getattr(self, "streaming_router", None)
+        return router is not None and router.config.enabled is True
+
+    def configure_streaming(self, router):
+        """W0 installs an explicitly configured router; absent means legacy behavior."""
+        self.streaming_router = router
+
+    def stream(self, text, cancel_event, request_id=None, sentence_index=0, pinned=None):
+        import uuid
+        from speech.providers.base import SpeechRequest
+        request = SpeechRequest(request_id or str(uuid.uuid4()), text, "marius", 24000, sentence_index)
+        yield from self.streaming_router.stream(request, cancel_event, pinned=pinned)
 
     def chunks(self, text):
         from .speaking import split_for_speech  # speaking imports this module's helpers: the import waits for first use

@@ -158,6 +158,28 @@ class PcmStream:
         th.start()
         self._followers.append(th)
 
+    def play_pcm(self, pcm, cancel_event, set_level, max_buffer_ms=1000):
+        """Bound scheduled PCM by audio clock, including pipe contents. No replay."""
+        import io
+        import wave
+        if len(pcm) > 4800 or len(pcm) % 2:
+            raise ValueError("invalid PCM frame")
+        duration = len(pcm) / (2 * self.rate * self.channels)
+        while self.head_end - time.monotonic() + duration > max_buffer_ms / 1000:
+            if cancel_event.wait(.01) or not self.alive():
+                return False
+        if cancel_event.is_set() or not self.alive():
+            return False
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setnchannels(self.channels)
+            wav.setsampwidth(2)
+            wav.setframerate(self.rate)
+            wav.writeframes(pcm)
+        self._followers = [thread for thread in self._followers if thread.is_alive()]
+        self.play("", data.getvalue(), pcm, set_level)
+        return True
+
     def finish(self, live=lambda: True, set_level=None):
         """No more chunks: let the player drain and exit. Returns the chunks it never played (empty when all went well),
         in order. A turn that is no longer live ends the player at once instead."""

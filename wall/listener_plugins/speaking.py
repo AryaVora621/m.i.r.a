@@ -364,10 +364,87 @@ class Speaker:
             self.t.ducked = True
         self._duck = threading.Thread(target=self.lis._audio, args=("duck",), daemon=True, name="mira-duck")
         self._duck.start()
+        if getattr(self.lis.tts, "streaming_enabled", False) is True:
+            self._play = threading.Thread(target=self._pcm_main, daemon=True, name="mira-pcm")
+            self._play.start()
+            return
         self._synth = threading.Thread(target=self._synth_main, daemon=True, name="mira-synth")
         self._play = threading.Thread(target=self._play_main, daemon=True, name="mira-play")
         self._synth.start()
         self._play.start()
+
+    def _pcm_main(self):
+        """Opt-in path: one pinned provider, bounded PCM, no mid-sentence replay."""
+        lis, turn = self.lis, self.t
+        cfg = lis.tts.streaming_router.config
+        stream = None
+        pinned = None
+        failed = False
+        text = ""
+        try:
+            stream = lis.playback.open_stream(rate=24000, channels=1)
+            if stream is None:
+                raise SpeechOffline("streaming playback unavailable")
+            while turn.live:
+                try:
+                    text = self.inq.get(timeout=.02)
+                except queue.Empty:
+                    continue
+                if text is None:
+                    break
+                if self._duck is not None:
+                    self._duck.join(timeout=self.duck_wait_s)
+                buffered = []
+                size = 0
+                def play(chunk):
+                    # Reserve 300 ms staging plus 200 ms producer/queue PCM.
+                    playback_budget = max(100, cfg.max_buffer_ms - 500)
+                    if not stream.play_pcm(chunk.pcm, turn.cancel, lis.rep.set_level, playback_budget):
+                        raise SpeechOffline("PCM playback stopped")
+                    if not self.started:
+                        self.started = True
+                        self.first_audio_at = time.monotonic()
+                        turn.speaking_since = lis.src.clock()
+                        turn.phase = "speaking"
+                    # Sentence captions accompany scheduled PCM, never token arrival.
+                    # Sink-latency alignment remains a real-room integration gate.
+                    lis.rep.update("speaking", lis._heard, self.full_text or text, fast=True)
+                frames = lis.tts.stream(text, turn.cancel, pinned=pinned)
+                try:
+                    for chunk in frames:
+                        if not turn.live:
+                            break
+                        pinned = chunk.provider
+                        buffered.append(chunk)
+                        size += len(chunk.pcm)
+                        if size >= cfg.buffer_ms * 48:
+                            for pending in buffered:
+                                play(pending)
+                            buffered.clear()
+                            size = 0
+                    for pending in buffered:
+                        if turn.live:
+                            play(pending)
+                finally:
+                    frames.close()
+                if turn.live:
+                    self.spoken.append(text)
+                    if lis._guarded(text):
+                        turn.guarded = True
+        except Exception:
+            failed = True
+            self.err = SpeechOffline("stream interrupted; full text retained")
+            if turn.live:
+                lis.rep.update("speaking", lis._heard, self.full_text or text or "", fast=True)
+        finally:
+            if stream is not None:
+                if failed or not turn.live:
+                    stream.done.set()
+                    stream.close(kill=True)
+                else:
+                    # Never replay pending frames from a partly audible utterance.
+                    stream.finish(lambda: turn.live, lis.rep.set_level)
+            lis._unduck(turn)
 
     # -- synthesis
     def _synth_main(self):

@@ -32,6 +32,21 @@ class Speech:
         h.update(extra or {})
         return h
 
+    def pocket_wav(self, text, voice="marius"):
+        """Explicit Pocket fallback route; never label a Kokoro response as Pocket."""
+        req = urllib.request.Request(f"{self.url}/tts", method="POST",
+                                     data=json.dumps({"text": text, "voice": voice}).encode(),
+                                     headers=self._hdr({"Content-Type": "application/json"}))
+        with urllib.request.urlopen(req, timeout=self.tts_timeout_s) as response:
+            wav = response.read(1440045)
+            if len(wav) > 1440044:
+                raise SpeechOffline("fallback audio too long")
+            return wav, response.headers.get("X-Mira-Provider", ""), response.headers.get("X-Mira-Voice", "")
+
+    def stream(self, request, cancel_event):
+        """Optional installed transport; legacy /tts and /stt remain untouched."""
+        yield from self.streaming_provider.stream(request, cancel_event)
+
     def stt(self, wav_bytes) -> str:
         try:
             _, body = http("POST", f"{self.url}/stt", wav_bytes, self._hdr({"Content-Type": "audio/wav"}), timeout=self.stt_timeout_s)
