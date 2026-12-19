@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "integer",
+      "const": 1
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "malformed",
+            "unauthorized",
+            "forbidden",
+            "stale_context",
+            "stale_revision",
+            "confirmation_mismatch",
+            "idempotency_conflict",
+            "oversized",
+            "unsupported",
+            "quota",
+            "unavailable",
+            "provider_unavailable",
+            "timeout",
+            "cancelled",
+            "expired",
+            "privacy_blocked",
+            "invalid_format",
+            "invalid_sequence",
+            "stale_generation",
+            "offline",
+            "unknown_outcome"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema",
+    "request_id",
+    "error"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Error",
+  "description": "Mira usefulness contract v1. Closed objects; see README for runtime invariants."
+}

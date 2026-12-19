@@ -1,0 +1,162 @@
+{
+  "Event.valid-001.json": {
+    "kind": "Event",
+    "valid": true,
+    "expected_error": null
+  },
+  "Event.valid-002.json": {
+    "kind": "Event",
+    "valid": true,
+    "expected_error": null
+  },
+  "Event.invalid-001.json": {
+    "kind": "Event",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "Event.invalid-002.json": {
+    "kind": "Event",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "Context.valid-001.json": {
+    "kind": "Context",
+    "valid": true,
+    "expected_error": null
+  },
+  "Context.valid-002.json": {
+    "kind": "Context",
+    "valid": true,
+    "expected_error": null
+  },
+  "Context.invalid-001.json": {
+    "kind": "Context",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "Context.invalid-002.json": {
+    "kind": "Context",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "Receipt.valid-001.json": {
+    "kind": "Receipt",
+    "valid": true,
+    "expected_error": null
+  },
+  "Receipt.valid-002.json": {
+    "kind": "Receipt",
+    "valid": true,
+    "expected_error": null
+  },
+  "Receipt.invalid-001.json": {
+    "kind": "Receipt",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "Receipt.invalid-002.json": {
+    "kind": "Receipt",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "Result.valid-001.json": {
+    "kind": "Result",
+    "valid": true,
+    "expected_error": null
+  },
+  "Result.valid-002.json": {
+    "kind": "Result",
+    "valid": true,
+    "expected_error": null
+  },
+  "Result.invalid-001.json": {
+    "kind": "Result",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "Result.invalid-002.json": {
+    "kind": "Result",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "CameraObservation.valid-001.json": {
+    "kind": "CameraObservation",
+    "valid": true,
+    "expected_error": null
+  },
+  "CameraObservation.valid-002.json": {
+    "kind": "CameraObservation",
+    "valid": true,
+    "expected_error": null
+  },
+  "CameraObservation.invalid-001.json": {
+    "kind": "CameraObservation",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "CameraObservation.invalid-002.json": {
+    "kind": "CameraObservation",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "SpeechEnvelope.valid-001.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  },
+  "SpeechEnvelope.valid-002.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  },
+  "SpeechEnvelope.invalid-001.json": {
+    "kind": "SpeechEnvelope",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "SpeechEnvelope.invalid-002.json": {
+    "kind": "SpeechEnvelope",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "Error.valid-001.json": {
+    "kind": "Error",
+    "valid": true,
+    "expected_error": null
+  },
+  "Error.valid-002.json": {
+    "kind": "Error",
+    "valid": true,
+    "expected_error": null
+  },
+  "Error.invalid-001.json": {
+    "kind": "Error",
+    "valid": false,
+    "expected_error": "additionalProperties"
+  },
+  "Error.invalid-002.json": {
+    "kind": "Error",
+    "valid": false,
+    "expected_error": "const"
+  },
+  "SpeechEnvelope.valid-003.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  },
+  "SpeechEnvelope.valid-004.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  },
+  "SpeechEnvelope.valid-005.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  },
+  "SpeechEnvelope.valid-006.json": {
+    "kind": "SpeechEnvelope",
+    "valid": true,
+    "expected_error": null
+  }
+}

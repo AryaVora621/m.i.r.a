@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "request_id": "11111111-1111-4111-8111-111111111111",
+  "event_id": "22222222-2222-4222-8222-222222222222",
+  "source": "printerhub",
+  "entity_id": "p2s/job-42",
+  "source_version": "completion-1",
+  "dedupe_key": "printerhub:p2s:job-42:complete",
+  "kind": "print_complete",
+  "observed_at": "2026-12-18T18:00:00Z",
+  "source_updated_at": "2026-12-18T18:00:00Z",
+  "expires_at": "2026-12-18T20:00:00Z",
+  "urgency": "normal",
+  "privacy": "private",
+  "title": "P2S finished",
+  "summary": "Let the plate cool before removal.",
+  "action": {
+    "kind": "open_printer",
+    "target_id": "p2s"
+  },
+  "status": "resolved",
+  "revision": 1,
+  "resolved_at": "2026-12-18T18:00:00Z",
+  "resolution_reason": "source_resolved",
+  "source_health": "fresh",
+  "delivery_attempt_id": null
+}

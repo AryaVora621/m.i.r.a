@@ -1,0 +1,346 @@
+{
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "utterance_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "sentence_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "voice_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "type": "object",
+          "properties": {
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "pcm_s16le"
+              ]
+            },
+            "sample_rate": {
+              "type": "integer",
+              "const": 24000
+            },
+            "channels": {
+              "type": "integer",
+              "const": 1
+            }
+          },
+          "required": [
+            "encoding",
+            "sample_rate",
+            "channels"
+          ],
+          "additionalProperties": false
+        },
+        "deadline_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "utterance_id",
+        "turn_id",
+        "generation",
+        "sentence_index",
+        "text",
+        "voice_id",
+        "format",
+        "deadline_ms"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "type": {
+          "type": "string",
+          "const": "start"
+        },
+        "utterance_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "remote",
+            "pocket"
+          ]
+        },
+        "voice_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "provider_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sample_rate": {
+          "type": "integer",
+          "const": 24000
+        },
+        "channels": {
+          "type": "integer",
+          "const": 1
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "pcm_s16le"
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "type",
+        "utterance_id",
+        "provider",
+        "voice_id",
+        "provider_version",
+        "model_id",
+        "sample_rate",
+        "channels",
+        "encoding"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "type": {
+          "type": "string",
+          "const": "audio"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24000
+        },
+        "pcm_b64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64000,
+          "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "type",
+        "seq",
+        "samples",
+        "pcm_b64"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "type": {
+          "type": "string",
+          "const": "end"
+        },
+        "samples_total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 720000
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "cancelled"
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "type",
+        "samples_total",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "type": {
+          "type": "string",
+          "const": "error"
+        },
+        "code": {
+          "type": "string",
+          "enum": [
+            "malformed",
+            "unauthorized",
+            "forbidden",
+            "stale_context",
+            "stale_revision",
+            "confirmation_mismatch",
+            "idempotency_conflict",
+            "oversized",
+            "unsupported",
+            "quota",
+            "unavailable",
+            "provider_unavailable",
+            "timeout",
+            "cancelled",
+            "expired",
+            "privacy_blocked",
+            "invalid_format",
+            "invalid_sequence",
+            "stale_generation",
+            "offline",
+            "unknown_outcome"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "type",
+        "code",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "const": 1
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "type": {
+          "type": "string",
+          "const": "cancel"
+        },
+        "utterance_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "schema",
+        "request_id",
+        "type",
+        "utterance_id",
+        "generation"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpeechEnvelope",
+  "description": "Mira usefulness contract v1. Closed objects; see README for runtime invariants."
+}

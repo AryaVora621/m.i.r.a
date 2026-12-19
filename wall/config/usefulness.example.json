@@ -1,0 +1,83 @@
+{
+  "attention": {
+    "enabled": false,
+    "speech_enabled": false,
+    "poll_s": 15,
+    "hourly_speech": 2,
+    "daily_speech": 6,
+    "min_speech_gap_s": 900,
+    "speech_max_s": 8,
+    "card_gap_s": 60,
+    "card_ttl_s": 90,
+    "recent_engagement_s": 600,
+    "night_start": "22:00",
+    "night_end": "07:00",
+    "timezone": "America/New_York",
+    "focus_fault_speech": false,
+    "night_fault_speech": false,
+    "music_urgent_speech": false,
+    "speak_during_focus": true,
+    "speak_during_music": true,
+    "duck_music": true
+  },
+  "conversation": {
+    "context_ttl_s": 180,
+    "followup_s": 8,
+    "followup_after_nudge": false,
+    "log_text": false,
+    "trace_retention_days": 7
+  },
+  "memory": {
+    "writes_enabled": false,
+    "task_retention_days": 30,
+    "receipt_retention_days": 30,
+    "retrieval_max_chars": 6000,
+    "confirm_policy": "only_when_unclear",
+    "forget_always": true
+  },
+  "vision": {
+    "enabled": false,
+    "cloud_enabled": false,
+    "local_enabled": false,
+    "device_by_id": null,
+    "capture_mode": null,
+    "frame_ttl_s": 60,
+    "max_frame_bytes": 8388608,
+    "max_upload_bytes": 4194304,
+    "max_inflight": 1,
+    "guest_allowed": false,
+    "provider": null,
+    "provider_model": null,
+    "consent_policy_version": null,
+    "watch_enabled": false,
+    "unsolicited_enabled": true,
+    "unsolicited_uploads_per_hour": 6,
+    "indicator_required": true,
+    "store_frames": false
+  },
+  "agent_view": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:3456",
+    "request_timeout_s": 13,
+    "state_timeout_s": 2,
+    "offline_retry_s": 60,
+    "max_sessions": 1
+  },
+  "tts": {
+    "streaming": {
+      "enabled": false,
+      "remote_url": null,
+      "connect_timeout_s": 0.5,
+      "first_audio_timeout_s": 1.5,
+      "stall_timeout_s": 2,
+      "max_audio_s": 30,
+      "buffer_ms": 250,
+      "max_buffer_ms": 1000,
+      "breaker_failures": 3,
+      "breaker_s": 30,
+      "fallback": "pocket",
+      "remote_provider": "chatterbox-nano-fp32",
+      "voice_id": "marius"
+    }
+  }
+}
