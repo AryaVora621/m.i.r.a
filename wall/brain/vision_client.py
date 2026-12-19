@@ -118,8 +118,8 @@ class BrokerHTTP:
 class VisionClient:
     """Brain orchestration via broker-owned analysis for atomic privacy/quota ownership.
 
-    indicator_ready(state, privacy_generation) must wait for visible wall acknowledgement
-    and return the acknowledged lease UUID. Never synthesize a lease without the wall.
+    Broker status is the only acknowledgement authority. The wall renders pending
+    leases and acknowledges them with its separate credential.
     """
     def __init__(self, transport, indicator_ready, *, wait=time.sleep, monotonic=time.monotonic):
         self.transport, self.indicator_ready = transport, indicator_ready
@@ -131,19 +131,37 @@ class VisionClient:
     def on(self):
         return self.transport.call('POST', '/v1/camera/on', {'request_id': str(uuid4())})
 
-    def set_guest(self, enabled):
-        return self.transport.call('POST', '/v1/camera/guest', {'request_id': str(uuid4()), 'enabled': enabled})
+    def set_guest(self, enabled, privacy_generation):
+        return self.transport.call('POST', '/v1/camera/guest', {'request_id': str(uuid4()), 'enabled': enabled, 'privacy_generation': privacy_generation})
 
-    def observe(self, question, *, turn_id, generation, purpose='desk_observation', rect=None, requested=True, cancel=None):
-        cancel = cancel or threading.Event()
-        state = self.transport.call('GET', '/v1/camera/state')
-        pg = state['privacy_generation']
-        lease = self.indicator_ready('capturing', pg)
+    def _lease(self, state, privacy_generation, cancel):
+        result = self.transport.call('POST', '/v1/camera/indicator/request',
+            {'request_id': str(uuid4()), 'state': state, 'privacy_generation': privacy_generation})
+        lease = result['indicator_lease_id']
         try:
             if not isinstance(lease, str) or str(UUID(lease)) != lease.lower():
                 raise ValueError()
         except (ValueError, TypeError):
             raise CameraError('indicator_unavailable', 503) from None
+        deadline = self.monotonic() + 4
+        while self.monotonic() < deadline:
+            if cancel.is_set():
+                raise CameraError('cancelled')
+            status = self.transport.call('GET', '/v1/camera/indicator/status/' + lease)
+            if status.get('privacy_generation') != privacy_generation:
+                raise CameraError('stale_generation', 409)
+            if status.get('acknowledged') is True and status.get('state') == state:
+                return lease
+            self.wait(0.05)
+        raise CameraError('indicator_unavailable', 503)
+
+    def observe(self, question, *, turn_id, generation, privacy_generation=None, purpose='desk_observation', rect=None, requested=True, cancel=None):
+        cancel = cancel or threading.Event()
+        state = self.transport.call('GET', '/v1/camera/state')
+        pg = state['privacy_generation']
+        if type(privacy_generation) is not int or pg != privacy_generation:
+            raise CameraError('stale_generation', 409)
+        lease = self._lease('capturing', pg, cancel)
         if cancel.is_set():
             raise CameraError('cancelled')
         frame = self.transport.call('POST', '/v1/camera/capture', capture_request(turn_id, generation, purpose, lease, requested))
@@ -152,7 +170,7 @@ class VisionClient:
             if cancel.is_set():
                 raise CameraError('cancelled')
             # Re-acknowledge the same lease after switching the visible indicator to uploading.
-            upload_lease = self.indicator_ready('uploading', pg)
+            upload_lease = self._lease('uploading', pg, cancel)
             if upload_lease != lease:
                 raise CameraError('indicator_lease_changed', 409)
             accepted = self.transport.call('POST', '/v1/vision/analyze', analysis_request(selection['selection_id'], turn_id, generation, question))

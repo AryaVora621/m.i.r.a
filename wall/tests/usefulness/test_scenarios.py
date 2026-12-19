@@ -224,6 +224,11 @@ def test_holding_observation_requires_indicator_before_fake_broker_capture():
         def call(self, method, path, body=None):
             if path.endswith("/state"):
                 return {"privacy_generation": 7}
+            if path.endswith("/indicator/request"):
+                order.append(body["state"])
+                return {"indicator_lease_id": lease}
+            if "/indicator/status/" in path:
+                return {"acknowledged": True, "privacy_generation": 7, "state": order[-1]}
             if path.endswith("/capture"):
                 assert order == ["capturing"]
                 assert body["indicator_lease_id"] == lease
@@ -243,7 +248,7 @@ def test_holding_observation_requires_indicator_before_fake_broker_capture():
         order.append(state)
         return lease
     client = VisionClient(Broker(), indicator)
-    result = client.observe("What am I holding?", turn_id=turn_id, generation=2)
+    result = client.observe("What am I holding?", turn_id=turn_id, generation=2, privacy_generation=7)
     assert result["text"] == "A synthetic board."
     assert order == ["capturing", "capture", "uploading"]
 

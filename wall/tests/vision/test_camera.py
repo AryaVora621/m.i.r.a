@@ -53,7 +53,8 @@ def test_invalidation_during_capture(setup_broker, kind):
     with pytest.raises(CameraError):
         capture(broker)
     assert broker.frame is None and backend.cancelled
-    assert broker.snapshot()['privacy_generation'] > 1
+    assert broker.snapshot()['privacy_generation'] == 1
+    assert broker.snapshot()['frame_epoch'] > 1
 
 
 def test_guest_during_upload_discards_response(setup_broker):
@@ -240,7 +241,7 @@ def test_off_on_does_not_override_guest_or_hardware(setup_broker):
     broker.set_guest(True)
     with pytest.raises(CameraError, match='guest_mode'):
         broker.on()
-    broker.set_guest(False)
+    broker.set_guest(False, 2)
     backend.present = False
     with pytest.raises(CameraError, match='device_missing'):
         broker.on()
@@ -249,7 +250,8 @@ def test_off_on_does_not_override_guest_or_hardware(setup_broker):
 def test_restart_epoch_invalidates_indicator_lease(setup_broker):
     a, _, _, _ = setup_broker()
     b, _, _, _ = setup_broker()
-    assert a.privacy_generation != b.privacy_generation
+    assert a.frame_epoch != b.frame_epoch
+    assert a.privacy_generation == b.privacy_generation == 1
 
 
 def test_indicator_needs_wall_credential_and_wall_cannot_capture(setup_broker):
@@ -310,3 +312,53 @@ def test_owner_camera_on_clears_failsafe(setup_broker):
     broker.guest = False
     broker.on()
     assert broker.store.load_switches() == (False, False)
+
+
+def test_wall_generation_and_pending_lease_protocol(setup_broker):
+    broker, backend, clock, _ = setup_broker()
+    leases = IndicatorLeases(clock)
+    broker.indicator = leases
+    app = CameraApplication(broker, 'synthetic-brain-token', leases, 'synthetic-wall-token')
+    def call(role, method, path, body=None):
+        return app.request(method, path, b'' if body is None else json.dumps(dict(request_id=str(uuid4()), **body)).encode(),
+                           peer='127.0.0.1', authorization='Bearer synthetic-' + role + '-token')
+    assert call('brain', 'POST', '/v1/camera/guest', {'enabled': False, 'privacy_generation': 10})[0] == 200
+    epoch = broker.frame_epoch
+    assert call('brain', 'POST', '/v1/camera/guest', {'enabled': False, 'privacy_generation': 10})[0] == 200
+    assert broker.frame_epoch == epoch
+    assert call('brain', 'POST', '/v1/camera/guest', {'enabled': False, 'privacy_generation': 9})[0] == 409
+    result = call('brain', 'POST', '/v1/camera/indicator/request', {'privacy_generation': 10, 'state': 'capturing'})
+    lease = result[1]['indicator_lease_id']
+    assert 'pending_lease' not in call('brain', 'GET', '/v1/camera/state')[1]
+    pending = call('wall', 'GET', '/v1/camera/state')[1]['pending_lease']
+    assert pending['lease_id'] == lease and pending['privacy_generation'] == 10
+    ack = {'indicator_lease_id': lease, 'privacy_generation': 10, 'state': 'capturing'}
+    assert call('brain', 'POST', '/v1/camera/indicator', ack)[0] == 403
+    assert call('wall', 'POST', '/v1/camera/indicator', ack)[0] == 200
+    assert broker.indicator_status(lease)['acknowledged']
+    frame = broker.capture(capture_request(str(uuid4()), 1, 'holding', lease, True))
+    assert backend.calls == 1
+    assert call('brain', 'POST', '/v1/camera/indicator/revoke', {'indicator_lease_id': lease})[0] == 403
+    assert call('wall', 'POST', '/v1/camera/indicator/revoke', {'indicator_lease_id': lease})[0] == 200
+    assert broker.frame is None and broker.privacy_generation == 10 and broker.frame_epoch > epoch
+    assert not broker.indicator_status(lease)['acknowledged']
+    assert call('wall', 'POST', '/v1/camera/indicator', ack)[0] == 409
+    with pytest.raises(CameraError):
+        broker.get_frame(frame['frame_ref'], 10)
+
+
+def test_pending_expiry_and_unknown_wall_generation_fail_closed(setup_broker):
+    broker, backend, clock, _ = setup_broker()
+    broker.privacy_generation = None
+    with pytest.raises(CameraError, match='privacy_unknown'):
+        capture(broker)
+    assert backend.calls == 0
+    broker.set_guest(False, 5)
+    broker.indicator = IndicatorLeases(clock)
+    lease = broker.request_indicator('capturing', 5)['indicator_lease_id']
+    broker.acknowledge_indicator(lease, 5, 'capturing')
+    clock.now += 6
+    broker.tick()
+    assert broker.lease_snapshot() is None
+    assert broker.privacy_generation == 5
+    assert not broker.indicator_status(lease)['acknowledged']

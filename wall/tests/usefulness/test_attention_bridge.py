@@ -145,3 +145,81 @@ def test_privacy_generation_never_rolls_back_and_poll_only_revokes():
     assert rt.refresh_privacy() is False and rt.guest is True and rt.privacy_generation == 6
     rt.privacy_probe = Probe({"guest": False, "privacy_generation": 7})
     assert rt.refresh_privacy() is False and rt.guest is True
+
+
+@pytest.mark.parametrize('kind,text,max_s,status', [
+    ('morning_brief', 'a' * 300, 15, 202),
+    ('morning_brief', 'a' * 301, 15, 400),
+    ('morning_brief', 'short', 15.1, 400),
+    ('other', 'short', 9, 400),
+    ('other', 'a' * 161, 8, 400),
+])
+def test_morning_limits(bridge, kind, text, max_s, status):
+    obj, _ = bridge
+    assert obj.request('POST', '/v1/attention/speak', speech(kind=kind, text=text, max_s=max_s))[0] == status
+
+
+def test_privacy_generation_replay_does_not_cancel_again(tmp_path):
+    calls = []
+    loop = SimpleNamespace(conversation=SimpleNamespace(clear=lambda: calls.append('clear')))
+    runtime = UsefulnessRuntime({'enabled': False}, loop)
+    runtime.bridge = AttentionBridge(runtime, BridgeStore(tmp_path / 'replay.sqlite'))
+    try:
+        for _ in range(2):
+            assert runtime.bridge.request('POST', '/v1/privacy',
+                dict(request_id=uid(), guest=False, privacy_generation=5)) == (200, {'applied': True})
+        assert calls == ['clear']
+    finally:
+        runtime.bridge.close()
+
+
+def test_guest_voice_route_only_raises_privacy():
+    calls = []
+    runtime = UsefulnessRuntime({'enabled': False}, SimpleNamespace(conversation=None),
+        attention=SimpleNamespace(call=lambda *args: calls.append(args) or {'guest': True, 'privacy_generation': 9}))
+    rid = uid()
+    runtime.attention_control({'request_id': rid, 'op': 'set_guest', 'enabled': True})
+    assert calls == [('POST', '/api/attention/guest', {'request_id': rid, 'guest': True})]
+    with pytest.raises(ValueError):
+        runtime.attention_control({'request_id': uid(), 'op': 'set_guest', 'enabled': False})
+    assert len(calls) == 1
+
+
+def test_camera_delivery_failure_can_retry_same_privacy_generation():
+    calls = []
+    class Camera:
+        def call(self, *args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise RuntimeError('synthetic outage')
+            return {}
+    runtime = UsefulnessRuntime({'enabled': False, 'camera': {'enabled': True}},
+        SimpleNamespace(conversation=None), camera=Camera())
+    with pytest.raises(RuntimeError):
+        runtime.apply_privacy(False, 9)
+    assert runtime.guest and runtime.privacy_generation is None
+    runtime.apply_privacy(False, 9)
+    runtime.apply_privacy(False, 9)
+    assert len(calls) == 2
+    assert calls[-1][2]['privacy_generation'] == 9
+    assert runtime.guest is False and runtime.privacy_generation == 9
+
+
+def test_brain_cannot_substitute_callback_for_broker_ack():
+    from brain.vision_client import VisionClient
+    from vision.models import CameraError
+    calls, now = [], [0]
+    class Broker:
+        def call(self, method, path, body=None):
+            calls.append(path)
+            if path.endswith('/state'):
+                return {'privacy_generation': 7}
+            if path.endswith('/request'):
+                return {'indicator_lease_id': uid()}
+            return {'privacy_generation': 7, 'state': 'capturing', 'acknowledged': False}
+    def wait(seconds):
+        now[0] += seconds
+    client = VisionClient(Broker(), lambda *args: uid(), wait=wait, monotonic=lambda: now[0])
+    with pytest.raises(CameraError, match='indicator_unavailable'):
+        client.observe('Describe', turn_id=uid(), generation=1, privacy_generation=7)
+    assert '/v1/camera/capture' not in calls

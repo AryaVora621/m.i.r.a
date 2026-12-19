@@ -248,6 +248,7 @@ class Usefulness:
                     def is_set(self):
                         return cancelled()
                 observation = self.vision.observe(text, turn_id=context['turn_id'], generation=context['generation'],
+                    privacy_generation=context.get('privacy_generation'),
                     requested=owner, cancel=Cancel())
                 return say(observation.get('text') or 'The markings are unclear. Please provide a closeup.')
             except Exception:

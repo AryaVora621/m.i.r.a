@@ -38,8 +38,10 @@ class CameraBroker:
         self.clock, self.monotonic = clock, monotonic
         self.store = store or MetadataStore(config.state_file, clock)
         self.lock, self.active = RLock(), False
-        # New random epoch fences stale wall leases and frame references after restart.
-        self.privacy_generation = uuid4().int >> 80
+        # Wall consent is unknown until the authenticated listener pushes it.
+        self.privacy_generation = None
+        self.frame_epoch = uuid4().int >> 80
+        self.pending_lease = None
         self.voice_off, self.guest = self.store.load_switches()
         self.persist_failed = False
         self.state, self.capture_state = 'off', 'idle'
@@ -57,6 +59,8 @@ class CameraBroker:
                 raise CameraError('indicator_unavailable', 503)
 
     def _expire(self):
+        if self.pending_lease and self.pending_lease['deadline'] <= self.monotonic():
+            self._invalidate('expiry')
         if self.frame and self.monotonic() >= self.frame['deadline']:
             self._invalidate('expiry')
         if self.capture_state == 'cooldown' and self.monotonic() >= self.cooldown_until:
@@ -64,6 +68,8 @@ class CameraBroker:
 
     def _gate(self, generation=None):
         self._expire()
+        if self.privacy_generation is None:
+            raise CameraError("privacy_unknown", 403)
         if self.guest:
             raise CameraError('guest_mode', 403)
         if not self.cfg.enabled or self.voice_off:
@@ -85,14 +91,17 @@ class CameraBroker:
                 self.state = 'disabled'
             return {'state': self.state, 'available': available,
                     'hardware_off': 'unknown' if available else 'disconnected',
-                    'privacy_generation': self.privacy_generation, 'mode': self.cfg.capture_mode,
+                    'privacy_generation': self.privacy_generation, 'frame_epoch': self.frame_epoch, 'mode': self.cfg.capture_mode,
                     'cloud_enabled': self.cfg.cloud_enabled, 'capture_state': self.capture_state,
                     'generation': self.frame['generation'] if self.frame else None,
                     'frames_remaining': int(self.frame is not None),
                     'persist_failed': self.persist_failed}
 
     def _invalidate(self, reason):
-        self.privacy_generation += 1
+        self.frame_epoch += 1
+        self.pending_lease = None
+        if hasattr(self.indicator, "clear"):
+            self.indicator.clear()
         self.cancel.set()
         self.backend.cancel()
         self.frame = self.selection = None
@@ -118,14 +127,75 @@ class CameraBroker:
                 self._persist('voice_off' if reason == 'voice' else 'guest', True)
             return {'state': 'off', 'privacy_generation': self.privacy_generation, 'frames_remaining': 0}
 
-    def set_guest(self, enabled):
+    def set_guest(self, enabled, privacy_generation=None):
         if type(enabled) is not bool:
             raise CameraError('invalid_guest', 400)
         with self.lock:
+            if privacy_generation is None:
+                if not enabled:
+                    raise CameraError('generation_required', 400)
+            elif type(privacy_generation) is not int or privacy_generation < 0:
+                raise CameraError('invalid_generation', 400)
+            elif self.privacy_generation is not None:
+                if privacy_generation < self.privacy_generation:
+                    raise CameraError('stale_generation', 409)
+                if privacy_generation == self.privacy_generation:
+                    if enabled != self.guest:
+                        raise CameraError('stale_generation', 409)
+                    return self.snapshot()
             self.guest = enabled
+            if privacy_generation is not None:
+                self.privacy_generation = privacy_generation
             self._invalidate('guest' if enabled else 'cancel')
             self._persist('guest', enabled)
             return self.snapshot()
+
+    def request_indicator(self, state, generation):
+        if state not in ('capturing', 'uploading') or type(generation) is not int:
+            raise CameraError('invalid_indicator', 400)
+        with self.lock:
+            self._gate(generation)
+            if self.active:
+                raise CameraError('camera_busy', 409)
+            lease = self.frame['indicator_lease_id'] if state == 'uploading' and self.frame else str(uuid4())
+            if state == 'uploading' and not self.frame:
+                raise CameraError('frame_expired', 410)
+            if hasattr(self.indicator, 'clear'):
+                self.indicator.clear()
+            self.pending_lease = dict(lease_id=lease, state=state, privacy_generation=generation,
+                                      expires_at=utc(self.clock() + 5), deadline=self.monotonic() + 5)
+            return {'indicator_lease_id': lease}
+
+    def lease_snapshot(self):
+        with self.lock:
+            pending = self.pending_lease
+            if not pending or pending['deadline'] <= self.monotonic():
+                return None
+            return {k: v for k, v in pending.items() if k != 'deadline'}
+
+    def acknowledge_indicator(self, lease, generation, state):
+        with self.lock:
+            pending = self.lease_snapshot()
+            if not pending or (lease, generation, state) != (pending['lease_id'], pending['privacy_generation'], pending['state']):
+                raise CameraError('stale_indicator', 409)
+            self._gate(generation)
+            return self.indicator.acknowledge(lease, generation, state)
+
+    def indicator_status(self, lease):
+        with self.lock:
+            pending = self.lease_snapshot()
+            acknowledged = bool(pending and pending['lease_id'] == lease and
+                                self.indicator(pending['state'], pending['privacy_generation'], lease))
+            return {'acknowledged': acknowledged, 'privacy_generation': self.privacy_generation,
+                    'state': pending['state'] if pending else None}
+
+    def revoke_indicator(self, lease):
+        uuid_field(lease)
+        with self.lock:
+            if ((self.pending_lease and self.pending_lease['lease_id'] == lease) or
+                    (self.frame and self.frame['indicator_lease_id'] == lease)):
+                self._invalidate('cancel')
+            return {'revoked': True}
 
     def _persist(self, name, value):
         # The in-memory switch stays authoritative; a failed write is not allowed to undo an off or guest switch.
@@ -172,6 +242,7 @@ class CameraBroker:
             self.active = True
             self.cancel = Event()
             cancel, pg = self.cancel, self.privacy_generation
+            epoch = self.frame_epoch
             self.state = 'capturing'
             try:
                 self._show('capturing', body['indicator_lease_id'])
@@ -199,7 +270,7 @@ class CameraBroker:
                 return capture_payload(self.frame)
         except Exception:
             with self.lock:
-                if pg == self.privacy_generation:
+                if pg == self.privacy_generation and epoch == self.frame_epoch:
                     self._invalidate('cancel')
             raise
         finally:
@@ -250,14 +321,17 @@ class CameraBroker:
             analysis_id = str(uuid4())
             self.analyses = {analysis_id: {'state': 'running', 'generation': body['generation']}}
             pg, cancel = self.privacy_generation, self.cancel
-            self.executor.submit(self._analyze, analysis_id, dict(body), pg, cancel)
+            epoch = self.frame_epoch
+            self.executor.submit(self._analyze, analysis_id, dict(body), pg, cancel, epoch)
             return {'analysis_id': analysis_id, 'state': 'running'}
 
-    def _analyze(self, analysis_id, body, pg, cancel):
+    def _analyze(self, analysis_id, body, pg, cancel, epoch):
         data = None
         try:
             with self.lock:
                 self._gate(pg)
+                if cancel.is_set() or epoch != self.frame_epoch:
+                    raise CameraError('cancelled')
                 frame, selection = dict(self.frame), dict(self.selection)
                 data = crop(frame.pop('data'), selection['transform']['rect'], selection['transform']['rotation'], self.cfg)
                 self._show('uploading', self.frame['indicator_lease_id'])
@@ -275,17 +349,20 @@ class CameraBroker:
                 observation = observation_payload(result, frame, selection, body['provider'], self.cfg.provider_model,
                                                   body['generation'], self.clock())
                 self.analyses[analysis_id] = {'state': 'complete', 'observation': observation, 'generation': body['generation']}
+                self.pending_lease = None
+                if hasattr(self.indicator, 'clear'):
+                    self.indicator.clear()
                 self.frame = self.selection = None
                 self.state = 'off'
         except Exception as exc:
             with self.lock:
-                if pg == self.privacy_generation:
+                if pg == self.privacy_generation and epoch == self.frame_epoch:
                     self.analyses[analysis_id] = {'state': 'failed', 'error': exc.code if isinstance(exc, CameraError) else 'provider_unavailable', 'generation': body['generation']}
         finally:
             data = None
             with self.lock:
                 self.active = False
-                if pg == self.privacy_generation:
+                if pg == self.privacy_generation and epoch == self.frame_epoch:
                     self.frame = self.selection = None
                     self.state = 'off'
                     self.cooldown_until = self.monotonic() + 1

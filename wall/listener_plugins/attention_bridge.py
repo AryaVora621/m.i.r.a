@@ -185,14 +185,17 @@ class AttentionBridge:
             self.queue.cancel(body['delivery_id'])
             return 200, {'state': 'cancelled'}
         required = {'request_id', 'delivery_id', 'event_id', 'revision', 'text', 'max_s', 'duck_music', 'expires_at'}
-        if body.keys() != required:
+        if not required <= body.keys() or body.keys() - required - {'kind'}:
             raise QueueError('invalid_keys')
+        morning = body.get('kind') == 'morning_brief'
+        if 'kind' in body and not isinstance(body['kind'], str):
+            raise QueueError('invalid_body')
         for key in ('delivery_id', 'event_id'):
             _uuid(body[key])
         if (type(body['revision']) is not int or body['revision'] < 1 or
-                not isinstance(body['text'], str) or not 1 <= len(body['text']) <= 160 or
+                not isinstance(body['text'], str) or not 1 <= len(body['text']) <= (300 if morning else 160) or
                 type(body['max_s']) not in (int, float) or not math.isfinite(body['max_s']) or
-                not 0 < body['max_s'] <= 8 or type(body['duck_music']) is not bool):
+                not 0 < body['max_s'] <= (15 if morning else 8) or type(body['duck_music']) is not bool):
             raise QueueError('invalid_body')
         if not self.store.clock() < _epoch(body['expires_at']) <= self.store.clock() + 86400:
             raise QueueError('expired', 409)

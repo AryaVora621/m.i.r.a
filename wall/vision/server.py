@@ -37,6 +37,10 @@ class IndicatorLeases:
             self.leases = {lease_id: (generation, state, self.clock() + 5)}
         return {'accepted': True}
 
+    def clear(self):
+        with self.lock:
+            self.leases.clear()
+
     def __call__(self, state, generation, lease):
         if state not in ('capturing', 'uploading'):
             return True
@@ -76,13 +80,18 @@ class CameraApplication:
             url = urlsplit(target)
             path, query = url.path, parse_qs(url.query)
             if role == 'wall' and not ((method == 'GET' and path == '/v1/camera/state')
-                                       or (method == 'POST' and path == '/v1/camera/indicator')):
+                                       or (method == 'POST' and path in ('/v1/camera/indicator', '/v1/camera/indicator/revoke'))):
                 raise CameraError('forbidden_for_wall', 403)
-            if role == 'brain' and method == 'POST' and path == '/v1/camera/indicator':
+            if role == 'brain' and method == 'POST' and path in ('/v1/camera/indicator', '/v1/camera/indicator/revoke'):
                 raise CameraError('indicator_requires_wall', 403)
             if method == 'GET':
                 if path == '/v1/camera/state':
-                    return 200, self.broker.snapshot(), {}
+                    result = self.broker.snapshot()
+                    if role == 'wall':
+                        result['pending_lease'] = self.broker.lease_snapshot()
+                    return 200, result, {}
+                if path.startswith('/v1/camera/indicator/status/'):
+                    return 200, self.broker.indicator_status(path.rsplit('/', 1)[1]), {}
                 if path.startswith('/v1/camera/frames/'):
                     if set(query) != {'privacy_generation'} or len(query['privacy_generation']) != 1:
                         raise CameraError('generation_required', 400)
@@ -128,13 +137,19 @@ class CameraApplication:
             strict(payload, ('request_id',))
             return 200, self.broker.on()
         if path == '/v1/camera/guest':
-            strict(payload, ('request_id', 'enabled'))
-            return 200, self.broker.set_guest(payload['enabled'])
+            strict(payload, ('request_id', 'enabled', 'privacy_generation'))
+            return 200, self.broker.set_guest(payload['enabled'], payload['privacy_generation'])
+        if path == '/v1/camera/indicator/request':
+            strict(payload, ('request_id', 'privacy_generation', 'state'))
+            return 200, self.broker.request_indicator(payload['state'], payload['privacy_generation'])
+        if path == '/v1/camera/indicator/revoke':
+            strict(payload, ('request_id', 'indicator_lease_id'))
+            return 200, self.broker.revoke_indicator(payload['indicator_lease_id'])
         if path == '/v1/camera/indicator':
             strict(payload, ('request_id', 'indicator_lease_id', 'privacy_generation', 'state'))
             if self.indicator is None:
                 raise CameraError('indicator_unavailable', 503)
-            return 200, self.indicator.acknowledge(payload['indicator_lease_id'], payload['privacy_generation'], payload['state'])
+            return 200, self.broker.acknowledge_indicator(payload['indicator_lease_id'], payload['privacy_generation'], payload['state'])
         if path == '/v1/vision/analyses/cancel':
             strict(payload, ('request_id', 'analysis_id', 'generation'))
             return 200, self.broker.cancel_analysis(payload['analysis_id'], payload['generation'])

@@ -58,6 +58,8 @@ def setup_broker(tmp_path):
                              'provider_model': 'configured-test-model', 'capture_mode': {'width': 32, 'height': 24, 'fourcc': 'MJPG'},
                              'device_by_id': '/dev/v4l/by-id/synthetic-camera', 'state_file': str(tmp_path / f'meta{len(made)}' / 'counts.sqlite'), **overrides})
         broker = CameraBroker(cfg, backend, indicator, FakeVisionProvider(), clock=clock, monotonic=clock)
+        broker.set_guest(False, 1)
+        seen.clear()
         made.append(broker)
         return broker, backend, clock, seen
     yield factory

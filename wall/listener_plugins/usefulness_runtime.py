@@ -19,6 +19,7 @@ class UsefulnessRuntime:
         self.guest, self.privacy_generation = True, None
         # Highest generation Agent OS ever pushed; a lower or repeated-after-failure push can never roll consent back.
         self._max_generation = -1
+        self._pushed_guest = None
         self.context, self.cancel, self.source = None, None, "voice"
         self.indicator_ready = lambda state, generation: None
         self.readback = lambda selected: False
@@ -48,9 +49,12 @@ class UsefulnessRuntime:
         return True
 
     def apply_privacy(self, guest, generation):
-        if type(generation) is not int or generation < self._max_generation:
+        if (type(guest) is not bool or type(generation) is not int or generation < self._max_generation
+                or (generation == self._max_generation and self._pushed_guest != guest)):
             raise ValueError("stale privacy generation")
-        self._max_generation = generation
+        if generation == self.privacy_generation and guest == self.guest:
+            return
+        self._max_generation, self._pushed_guest = generation, guest
         self.guest, self.privacy_generation = guest, generation
         self.context = None
         if self.loop.conversation:
@@ -66,7 +70,7 @@ class UsefulnessRuntime:
         if self.camera and self.config.get('camera', {}).get('enabled') is True:
             try:
                 self.camera.call('POST', '/v1/camera/guest',
-                    {'request_id': str(uuid4()), 'enabled': guest})
+                    {'request_id': str(uuid4()), 'enabled': guest, 'privacy_generation': generation})
             except Exception:
                 # Broker delivery failure must never grant local camera/memory authority; the high-water mark stays.
                 self.guest, self.privacy_generation = True, None
@@ -79,7 +83,7 @@ class UsefulnessRuntime:
             raise ValueError("unknown turn source")
         self.refresh_privacy()
         self.cancel, self.source = cancel, source
-        self.context = dict(self.loop.begin_turn(), guest=self.guest)
+        self.context = dict(self.loop.begin_turn(), guest=self.guest, privacy_generation=self.privacy_generation)
         return dict(self.context)
 
     def brain_kwargs(self):
@@ -103,6 +107,14 @@ class UsefulnessRuntime:
         if self.results:
             return self.results.event(kind, data, privacy_generation=self.privacy_generation, guest=self.guest)
         return False
+
+    def attention_control(self, body):
+        if body.get("op") == "set_guest":
+            if body.get("enabled") is not True:
+                raise ValueError("voice cannot lower privacy")
+            return self.attention.call("POST", "/api/attention/guest",
+                {"request_id": body["request_id"], "guest": True})
+        return self.attention.call("POST", "/api/hooks/attention/control", body)
 
     def camera_dispatch(self, op):
         if not self.camera:
@@ -163,7 +175,7 @@ class RuntimePlugin(PluginBase):
                     intent.match = lambda text, match=original_match: (op if (op := match(text)) in ("on", "off") else None)
                 elif name == "intent.attention" and config.get("attention", {}).get("enabled") is True:
                     intent.inbox = lambda: self.runtime.attention.call("GET", "/api/attention/inbox")
-                    intent.control = lambda body: self.runtime.attention.call("POST", "/api/hooks/attention/control", body)
+                    intent.control = self.runtime.attention_control
             from .usefulness_speech import build_streaming
             router = build_streaming(config.get("streaming", {}))
             if router:
