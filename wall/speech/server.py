@@ -218,6 +218,13 @@ def _read_config(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _uses_pocket(path: Path) -> bool:
+    """Keep the legacy registry unchanged unless the config names Pocket."""
+    cfg = _read_config(path) or {}
+    plugins = cfg.get("plugins", {})
+    return isinstance(plugins, dict) and "tts.pocket" in plugins
+
+
 def _unplanned_in_window(starts_file: Path, now: float, window_s: float) -> int:
     n = 0
     try:
@@ -247,7 +254,7 @@ def choose_engine(path: Path, now: float | None = None) -> tuple[str, str]:
     try:
         import mirakit.core  # noqa: F401
         import speech_plugins
-        speech_plugins.specs()      # imports every plugin module: one broken module means legacy, not a crash loop
+        speech_plugins.specs(include_pocket=_uses_pocket(path))      # imports every plugin module: one broken module means legacy, not a crash loop
     except Exception as e:
         return "legacy", f"plugin engine not importable ({type(e).__name__})"
     window = float(core.get("crash_window_s", _DEFAULT_CRASH_WINDOW_S))
@@ -314,7 +321,7 @@ def _run_plugins(path: Path):
     from mirakit.core import Core
     import speech_plugins
     setup_logging()
-    core = Core.from_file(str(path), argv=sys.argv[1:], machine="speech", specs=speech_plugins.specs(),
+    core = Core.from_file(str(path), argv=sys.argv[1:], machine="speech", specs=speech_plugins.specs(include_pocket=_uses_pocket(path)),
                           mirror=False, changelog=True)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -18,6 +18,8 @@ import io
 import ipaddress
 import json
 import logging
+import select
+import socket
 import socketserver
 import sys
 import threading
@@ -169,7 +171,7 @@ def make_handler(plugin: "ServerHttpPlugin"):
             path = self.path.split("?")[0]
             if self._is_ctl(path):
                 return self._ctl()
-            if path not in ("/stt", "/tts"):
+            if path not in ("/stt", "/tts", "/tts/stream"):
                 return self._json(404, {"error": "not_found"})
             if not self._authed():
                 # Drain nothing: closing avoids keeping an unauthenticated body in memory.
@@ -179,6 +181,8 @@ def make_handler(plugin: "ServerHttpPlugin"):
             try:
                 if path == "/stt":
                     self._stt()
+                elif path == "/tts/stream":
+                    self._tts_stream()
                 else:
                     self._tts()
             except Exception as e:  # keep the server up; the message carries no request text
@@ -238,7 +242,109 @@ def make_handler(plugin: "ServerHttpPlugin"):
                 dur = w.getnframes() / w.getframerate()
             ctx.log.info("tts %d chars -> %.1fs audio in %d ms (rtf %.2f)", len(text), dur, ms,
                          ms / 1000 / max(dur, 0.01))
-            self._send(200, wav, "audio/wav", {"X-Mira-Voice": vid})
+            self._send(200, wav, "audio/wav", self._identity_headers(tts, vid))
+
+        def _identity_headers(self, tts, voice=""):
+            identity = tts.identity(voice)
+            return {"X-TTS-Provider": identity["provider"], "X-TTS-Model": identity["model"],
+                    "X-TTS-Voice": identity["voice"], "X-Mira-Provider": identity["provider"],
+                    "X-Mira-Voice": identity["voice"]}
+
+        def _tts_stream(self):
+            from speech.providers.base import MAX_AUDIO_BYTES, RATE, parse_request
+            from speech.providers.framing import encode_frame
+
+            # Close-delimited MPCM, with an explicit end frame, matches W3's parser.
+            self.close_connection = True
+            self.connection.settimeout(2.0)
+            try:
+                data = self._body(plugin.cfg.tts_body_max)
+                if data is None:
+                    return self._json(413, {"error": "bad_or_oversized_body"})
+                body = json.loads(data)
+                if isinstance(body, dict) and isinstance(body.get("text"), str):
+                    if len(body["text"]) > min(600, plugin.cfg.max_tts_chars):
+                        return self._json(413, {"error": "text_size"})
+                request = parse_request(body)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self._json(400, {"error": "invalid_request"})
+            tts = ctx.get("tts")
+            if not callable(getattr(tts, "stream", None)) or getattr(tts, "rate", None) != RATE:
+                return self._json(503, {"error": "streaming_unavailable"})
+            if not plugin._stream_slot.acquire(blocking=False):
+                return self._json(429, {"error": "busy"})
+            cancel, finished = threading.Event(), threading.Event()
+            source = None
+            started = False
+
+            def watch_disconnect():
+                while not finished.wait(.02):
+                    try:
+                        readable, _, _ = select.select([self.connection], [], [], 0)
+                        if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                            cancel.set()
+                            return
+                    except OSError:
+                        cancel.set()
+                        return
+                    if plugin._stop_evt.is_set():
+                        cancel.set()
+                        return
+
+            watcher = threading.Thread(target=watch_disconnect, name="pocket-disconnect", daemon=True)
+            watcher.start()
+            try:
+                source = iter(tts.stream(request, cancel))
+                # Acquire the engine and get real audio before committing a successful response.
+                first = next(source)
+                if cancel.is_set():
+                    return
+                self._note_busy_once()
+                self.send_response(200)
+                headers = self._identity_headers(tts, request.voice)
+                headers.update({"Content-Type": "application/octet-stream", "Connection": "close",
+                                "X-Audio-Format": "pcm_s16le", "X-Sample-Rate": str(tts.rate),
+                                "X-Channels": "1", "X-Stream-Version": "1"})
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.end_headers()
+                started = True
+                total = seq = 0
+                chunk = first
+                while not cancel.is_set():
+                    total += len(chunk.pcm)
+                    if total > MAX_AUDIO_BYTES or chunk.sample_rate != RATE:
+                        raise ValueError("invalid stream audio")
+                    self.wfile.write(encode_frame(request.request_id, request.sentence_index, seq, chunk.pcm))
+                    self.wfile.flush()
+                    seq += 1
+                    try:
+                        chunk = next(source)
+                    except StopIteration:
+                        break
+                if not cancel.is_set():
+                    self.wfile.write(encode_frame(request.request_id, request.sentence_index, seq, end=True))
+                    self.wfile.flush()
+            except Exception as exc:
+                cancel.set()
+                if not started:
+                    try:
+                        self._json(429 if isinstance(exc, BusyError) else 503,
+                                   {"error": "busy" if isinstance(exc, BusyError) else "streaming_unavailable"})
+                    except OSError:
+                        pass
+                # After headers, only a truncated MPCM stream can signal failure.
+                ctx.log.warning("tts stream stopped: %s", type(exc).__name__)
+            finally:
+                cancel.set()
+                finished.set()
+                try:
+                    close = getattr(source, "close", None)
+                    if close:
+                        close()
+                finally:
+                    watcher.join(timeout=.2)
+                    plugin._stream_slot.release()
 
     return Handler
 
@@ -251,6 +357,7 @@ class ServerHttpPlugin(PluginBase):
         self.addresses: list[tuple[str, int]] = []
         self._threads: list[threading.Thread] = []
         self._stop_evt = threading.Event()
+        self._stream_slot = threading.BoundedSemaphore(1)
         self._lock = threading.Lock()
         self._started = 0.0
 

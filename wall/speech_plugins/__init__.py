@@ -11,10 +11,11 @@ MODULES = ("server_http", "control_http", "stt_engine", "stt_faster_whisper", "s
            "tts_piper", "tts_kokoro", "voices_catalog")
 
 
-def specs():
-    """Every PluginSpec of the speech machine, in a stable order."""
+def specs(include_pocket=False):
+    """Stable legacy specs, optionally including the disabled Pocket engine."""
     import importlib
-    return tuple(importlib.import_module(f"{__name__}.{m}").SPEC for m in MODULES)
+    modules = MODULES + (("tts_pocket",) if include_pocket else ())
+    return tuple(importlib.import_module(f"{__name__}.{m}").SPEC for m in modules)
 
 
 def expand_path(value, paths):

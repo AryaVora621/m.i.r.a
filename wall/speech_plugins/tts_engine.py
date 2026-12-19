@@ -113,6 +113,11 @@ class TtsEngineImpl:
         st = self._state
         return st.active.model_dir if st else ""
 
+    def identity(self, voice="") -> dict:
+        """Resolve the voice actually rendered, including cross-model previews."""
+        entry = self._p.ctx.get("voices").resolve(voice or self.voice_id)
+        return {"provider": entry["engine"], "model": entry["model_dir"], "voice": entry["id"]}
+
     def loaded(self) -> list[dict]:
         with self._lock:
             st = self._state
