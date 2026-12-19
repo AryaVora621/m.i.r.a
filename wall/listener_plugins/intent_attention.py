@@ -39,7 +39,8 @@ def parse_attention(text):
         'not now': ('snooze', 1800), 'remind me in ten minutes': ('snooze', 600),
         'snooze for ten minutes': ('snooze', 600), 'quiet for an hour': ('set_quiet', 3600),
         'focus for 45 minutes': ('set_focus', 2700), 'guests are here': ('set_guest', True),
-        'guest mode off': ('set_guest', False), 'stop that kind of nudge': ('category_mute', None),
+        # Anyone in the room can speak, so voice may raise privacy but never lower it.
+        'guest mode off': ('guest_off_refused', None), 'stop that kind of nudge': ('category_mute', None),
         'only show that': ('category_wall_only', None), 'louder nudges': ('volume', 0.1),
         'quieter nudges': ('volume', -0.1), 'make nudges louder': ('volume', 0.1),
         'make nudges quieter': ('volume', -0.1),
@@ -79,6 +80,8 @@ class AttentionIntent:
         if not intent:
             return None
         op, value = intent
+        if op == 'guest_off_refused':
+            return 'Guest mode stays on. Turn it off from the wall settings.'
         try:
             if op == 'list':
                 if not self.inbox:

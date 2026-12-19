@@ -109,3 +109,10 @@ def test_no_selection_and_guest_summary():
     intent = AttentionIntent(control=lambda body: {}, inbox=lambda: {'items': [], 'count': 2, 'mode': {'guest': True}})
     assert intent.handle(intent.match('dismiss')) == 'Which attention item do you mean?'
     assert 'Private details are hidden' in intent.handle(intent.match('what needs me'))
+
+
+def test_voice_cannot_turn_guest_mode_off():
+    calls = []
+    intent = AttentionIntent(control=lambda body: calls.append(body) or {}, inbox=lambda: {'items': [], 'count': 0, 'mode': {}})
+    reply = intent.handle(parse_attention('Guest mode off.'))
+    assert calls == [] and 'stays on' in reply
