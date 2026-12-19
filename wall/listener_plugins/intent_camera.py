@@ -13,6 +13,8 @@ DEFAULT_PATTERNS = {
 
 
 class CameraIntent:
+    name, mark, log_name = 'intent.camera', 'camera', 'camera'
+    done_reply = 'Camera request handled.'
     fail_reply = 'The camera is unavailable.'
 
     def __init__(self, priority=200, dispatch=None):

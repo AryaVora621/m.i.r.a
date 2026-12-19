@@ -20,6 +20,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -104,7 +105,7 @@ class TurnBrain:
     def _brain(self):
         return self._core.service("brain")
 
-    def ask(self, text, session_ttl, now, cancel=None, on_text=None):
+    def ask(self, text, session_ttl, now, cancel=None, on_text=None, *, context=None, source="voice", on_event=None):
         core, brain = self._core, self._brain()
         # brain.fast (when enabled) tries mira-brain first and hands the turn to `brain` itself when it cannot answer.
         asker = core.service("brain-fast", None) or brain
@@ -117,6 +118,10 @@ class TurnBrain:
             kw = {} if cancel is None else {"cancel": cancel}
             if on_text is not None:
                 kw["on_text"] = on_text
+            if context is not None:
+                if asker is brain:
+                    return brain.fail_reply
+                kw.update(context=context, source=source, on_event=on_event)
             return asker.ask(text, session_ttl, now, **kw)
         finally:
             core.turn_end()
@@ -281,6 +286,12 @@ class Listener:
             if verdict != "repeat":
                 self._mark("mic", verdict)  # logs "mic muted" / "mic live"
             self.rep.set_mic(self.mute.state)
+            if self.mute.state == "muted" and self.core.service("usefulness", None) is not None:
+                self.followup_until = 0.0
+                if self._turn is not None:
+                    self.cancel_turn(self._turn)
+                else:
+                    self._lc.cancel_generation()
         if self.agc is not None:
             c = self.agc.process(c)
             if report_level:
@@ -407,6 +418,9 @@ class Listener:
         """Fence the turn off and silence it now: the worker stops waiting for Hermes and speaking, any playing sound
         is ended, queued speech is dropped by the worker's checks, the music comes back up. Hermes finishes on its own."""
         t.cancel.set()
+        if self.core.service("usefulness", None) is not None:
+            self._lc.cancel_generation()
+            self.followup_until = 0.0
         stop = getattr(self.playback, "stop", None)
         if stop is not None:
             try:
@@ -425,6 +439,9 @@ class Listener:
         norm = self.gate.normalize(text)
         norm = re.sub(r"^(?:ok|okay|oh|um|uh|yeah|yes|just) ", "", norm)
         norm = re.sub(r"(?: please| now| thanks| thank you)+$", "", norm)
+        # Memory dispatch resolves the saved target or asks which fact, never guesses deletion.
+        if norm == "forget that":
+            return False
         return norm in words
 
     def _barge_trim(self, text):
@@ -479,6 +496,9 @@ class Listener:
             # Checked before the intents and Hermes: a cancel is never a question, and a bare "stop" is only one
             # when it interrupted something (otherwise it stays the music command it always was).
             self._mark("cancel", text)
+            if self.core.service("usefulness", None) is not None:
+                self._lc.cancel_generation()
+                self.followup_until = 0.0
             reply = self._lc.cancel_reply
             try:
                 if reply:
@@ -489,6 +509,9 @@ class Listener:
             if t.live:
                 self.rep.update("idle", text, reply)
             return
+        runtime = self.core.service("usefulness", None)
+        if runtime is not None:
+            t.context = runtime.begin_turn(t.cancel)
         t.phase = "thinking"
         hit = next(((p, i) for p in self.intents for i in [p.match(text)] if i), None)
         if not t.live:
@@ -507,6 +530,8 @@ class Listener:
                 broke = False   # the answer ended early (deadline or error) with part of it already spoken
                 try:
                     kw = {} if streamed is None else {"on_text": streamed.on_text}
+                    if runtime is not None:
+                        kw.update(runtime.brain_kwargs())
                     self._reply = self.hermes.ask(text, self.a.session_ttl, self.src.clock(),
                                                   cancel=t.cancel, **kw) or self.hermes.empty_reply
                 except HermesCancelled:
@@ -557,8 +582,49 @@ class Listener:
             return
         self.rep.update("idle", text, self._reply)
         self.src.flush()
+        context = getattr(t, "context", None)
+        if context is not None:
+            window = self._lc.playback_finished(context["turn_id"], context["generation"])
+            if window is None:
+                self.followup_until = 0.0
+                return
         self.followup_until = self.src.clock() + self.a.followup_s
         self._mark("followup", f"{self.a.followup_s}s")
+
+    def _usefulness_playback_allowed(self, turn):
+        context = getattr(turn, "context", None)
+        if context is not None and not self._lc.conversation.is_current(context["turn_id"], context["generation"]):
+            return False
+        timer = getattr(turn, "timer", None)
+        runtime = self.core.service("usefulness", None)
+        if timer and runtime:
+            return runtime.timers.dispatch_if_current(timer["timer_id"], timer["revision"], lambda: None)
+        return turn.live
+
+    def _timer_boundary(self):
+        runtime = self.core.service("usefulness", None)
+        if runtime is None or runtime.timers is None or self._turn is not None:
+            return
+        now = time.monotonic()
+        if now < getattr(self, "_timer_next_check", 0):
+            return
+        self._timer_next_check = now + 1.0
+        runtime.refresh_privacy()
+        def ring(timer):
+            t = _Turn()
+            t.timer = timer
+            self._turn = t
+            def play():
+                try:
+                    text = "Timer finished." if runtime.guest else timer["label"] + " finished."
+                    self.rep.update("speaking", "", text)
+                    self.say(text, t)
+                finally:
+                    self.rep.update("idle")
+                    t.done.set()
+            threading.Thread(target=play, daemon=True, name="mira-timer").start()
+        self._lc.timer_boundary(runtime.timers, ring,
+            can_ring=getattr(self.mute, "state", None) == "live", guest=runtime.guest)
 
     def _speak_cap(self):
         """How many sentences of a Hermes answer she speaks (0 is all)."""
@@ -632,6 +698,9 @@ class Listener:
                         stream = self.kws.create_stream()
                         pre.clear()
                         fvad_on = False
+                if t is None and self.src.clock() >= self.followup_until:
+                    self._timer_boundary()
+                    t = self._turn
                 c = self._read(report_level=t is None)
                 if c is None:
                     break

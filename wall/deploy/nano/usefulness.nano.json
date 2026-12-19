@@ -1,0 +1,28 @@
+{
+  "enabled": false,
+  "conversation": {"context_ttl_s": 180, "followup_after_nudge": false, "log_text": false},
+  "timers": {"enabled": false, "path": "/home/mira/.local/state/mira-timers/timers.sqlite3"},
+  "attention": {"enabled": false, "speech_enabled": false, "origin": "http://127.0.0.1:3456", "token_file": "/home/mira/.config/mira/attention.token", "night_start": "22:00", "night_end": "07:00", "timezone": "America/New_York", "focus_speech": true, "music_speech": true, "duck_music": true},
+  "results": {"origin": "http://127.0.0.1:3456", "token_file": "/home/mira/.config/mira/results.token"},
+  "camera": {"enabled": false, "origin": "http://127.0.0.1:8773", "token_file": "/home/mira/.config/mira/camera.token", "unsolicited_per_hour": 6, "indicator_required": true},
+  "memory": {"writes_enabled": false, "confirm_only_when_unclear": true},
+  "agent_view": {"enabled": false},
+  "streaming": {
+    "enabled": false,
+    "remote_url": "http://127.0.0.1:8772",
+    "remote_token_file": "/home/mira/.config/mira/remote-tts.token",
+    "pocket_url": "http://127.0.0.1:8765",
+    "pocket_token_file": "/home/mira/.config/mira/speech.token",
+    "kokoro_enabled": false,
+    "kokoro_url": "http://127.0.0.1:8766",
+    "kokoro_token_file": "/home/mira/.config/mira/speech-kokoro.token",
+    "connect_timeout_s": 0.5,
+    "first_audio_timeout_s": 1.5,
+    "stall_timeout_s": 2,
+    "buffer_ms": 250,
+    "max_buffer_ms": 1000,
+    "max_audio_s": 30,
+    "breaker_failures": 3,
+    "breaker_s": 30
+  }
+}

@@ -3,6 +3,7 @@ VoiceReporter (copied) with the five knob-fed constructor parameters of spec 4.4
 
 FIXED: the post body {state, level, heard, reply, at, mic}, LEVEL_STATES = ("listening", "speaking"), the queue and
 coalescing rules, and the error hold that delays the next state post.
+FIXED: typed task snapshots retain at most 20 records independently of voice close timing.
 
 Voice fields (knob `voice_fields`, off by default so the posts stay exactly v1's; on in nano's mira.json): the three optional extras
 Agent OS reads for the wall's monolith. `wake: true` rides on the first post after the wake word (one shot, never on a
@@ -196,6 +197,41 @@ class VoiceReporter:
             self.cv.notify()
         if wait:
             self.thread.join(timeout=self.close_wait_s)
+
+
+class ResultReporter:
+    """Typed results are stored, not claimed visible, by the wall submission route."""
+    def __init__(self, transport):
+        from collections import deque
+        self.transport = transport
+        self.receipts, self.tasks = deque(maxlen=32), deque(maxlen=20)
+
+    def clear(self):
+        self.receipts.clear()
+        self.tasks.clear()
+
+    def event(self, kind, data, *, privacy_generation, guest):
+        from shared.usefulness.v1.contract import validate
+        from uuid import uuid4
+        if guest or type(privacy_generation) is not int or not 0 <= privacy_generation <= 2147483647:
+            return False
+        payload = {k: v for k, v in data.items() if k not in ("turn_id", "generation")}
+        if kind in ("receipt", "result"):
+            if validate(kind.title(), payload):
+                return False
+        if kind == "receipt":
+            self.receipts.append(payload)
+        elif kind == "task_status":
+            if not isinstance(payload.get("task"), dict):
+                return False
+            self.tasks.append(payload["task"])
+        elif kind == "result":
+            self.transport.call("POST", "/api/mira/results", {
+                "request_id": str(uuid4()), "result": payload, "privacy": "private",
+                "ttl_s": 600, "generation": privacy_generation})
+        else:
+            return False
+        return True
 
 
 class ReporterAgentos(PluginBase):

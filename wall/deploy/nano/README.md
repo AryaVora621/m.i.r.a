@@ -141,3 +141,118 @@ it uses the Claude Code login Hermes already has; state and log in /var/lib/mira
 - Brain: `sudo systemctl disable --now mira-brain`; brain.fast falls back to Hermes.
 - Audio: remove `~claude/.config/pulse/default.pa` and unload the module (`pactl unload-module <index>` as claude);
   `sudo cp /usr/local/bin/mira-audio.bak-pi-pipewire /usr/local/bin/mira-audio`.
+
+## Usefulness integration: staged, all off (2026-12-19)
+
+This section describes a future approved deployment, not work performed here. The
+historical configuration above remains the rollback. Integration is unit-tested
+only. Attention speech, immediate guest transitions and camera indicator leases
+are release blockers, not completed features.
+
+### Bundle layout and imports
+
+Retain the repository layout in a listener release: `RELEASE/wall/mira_launch.py`,
+`RELEASE/wall/mira_listen.py`, `RELEASE/wall/listener_plugins/`,
+`RELEASE/wall/mirakit/`, `RELEASE/wall/speech/providers/`,
+`RELEASE/wall/speech_plugins/tts_streaming.py`, and `RELEASE/shared/usefulness/v1/`
+(including contract.py, schema JSON and fixtures). Copy the package __init__.py
+files as well. `mirakit/__init__.py` adds RELEASE once, relative to its own file,
+so wall cwd and installed entrypoints import the same shared schema. No vendored
+schema and no PYTHONPATH workaround. The legacy flat deploy packager does not yet
+produce this layout: W0 must update its manifest/entrypoint atomically before
+activation. Do not place shared under wall or rely on a developer checkout.
+
+Speech's separate bundle must include `speech/providers/{base,framing}.py` and
+package initializers, as required by `speech_plugins/POCKET.md`. Pocket selection
+is a separate approved provisioning step: add `tts.pocket` with enabled false,
+config device cuda and threads 2, then switch it on while switching tts.engine
+off. Never enable both tts providers. No model or wheel installation ran here.
+The checked-in speech.nano.json remains the legacy rollback, byte-for-byte.
+
+### Config keys
+
+Copy usefulness.nano.json to `/home/mira/.config/mira/usefulness.json` only during
+approved deployment. Add these entries to the listener's plugins map, initially
+all disabled:
+
+```json
+"usefulness.runtime": {"enabled": false, "config": {"config_file": "/home/mira/.config/mira/usefulness.json"}},
+"intent.attention": {"enabled": false, "config": {}},
+"attention.queue": {"enabled": false, "config": {}},
+"intent.timers": {"enabled": false, "config": {"enabled": false, "priority": 120}},
+"intent.camera": {"enabled": false, "config": {"priority": 200}}
+```
+
+All runtime/plugin changes in this guide require a coordinated listener restart;
+live rebuild/rebinding is not accepted. Runtime keys:
+
+- `enabled`: context/runtime master, default false. Requires brain.fast enabled;
+  versioned failures never downgrade to context-unaware Hermes.
+- `conversation.context_ttl_s`, `followup_after_nudge`, `log_text`: W2 hooks;
+  followup duration stays `loop.turns.followup_s`, no duplicate duration knob.
+- `timers.enabled`, `timers.path`: one private SQLite owner, bounded active timers.
+- `attention.enabled`, `speech_enabled`: controls binding and future speech gate.
+  Speech is NOT wired. `origin`, `token_file`: dedicated loopback hook credential.
+- `attention.night_start=22:00`, `night_end=07:00`, `timezone=America/New_York`,
+  `focus_speech=true`, `music_speech=true`, `duck_music=true`: owner policy pinned
+  for Agent OS integration, not independently enforced by the listener scheduler.
+- `results.origin`, `token_file`: POST /api/mira/results; accepted is not presented.
+  Requires authoritative wall mode.privacy_generation, not conversation generation.
+- `camera.enabled`, `origin`, `token_file`: local controls use the brain-scoped
+  broker credential path. `unsolicited_per_hour=6`, `indicator_required=true`
+  pin broker policy for W0. Listener never opens a camera. The existing
+  `mira-camera.service` must remain inactive until indicator/privacy acceptance.
+- `memory.writes_enabled=false`, `confirm_only_when_unclear=true` and
+  `agent_view.enabled=false`: cross-service stage declarations, not brain config
+  setters. W0 must apply matching brain config separately.
+- `streaming.enabled`: installs W3 configure_streaming router; false preserves WAV.
+  `remote_url` must be TLS or an approved encrypted route's literal loopback end;
+  localhost:8772 does not create or authorize a tunnel. `remote_token_file` is a
+  path. Remote identity is chatterbox-nano-fp32, voice marius, route /v1/tts.
+- `streaming.pocket_url`, `pocket_token_file`: authenticated /tts/stream, identity
+  pocket. `kokoro_enabled=false`, `kokoro_url`, `kokoro_token_file`: explicitly
+  provisioned separate last-resort WAV service, never mislabeled Pocket. Port
+  8766 is proposed, not a provisioned service. Requires mono 24 kHz s16 WAV.
+- Streaming bounds: `connect_timeout_s=.5`, `first_audio_timeout_s=1.5`,
+  `stall_timeout_s=2`, `buffer_ms=250`, `max_buffer_ms=1000`, `max_audio_s=30`,
+  `breaker_failures=3`, `breaker_s=30`. After committed PCM, interrupt and retain
+  text rather than replay words. Seamless mid-sentence fallback is not supported.
+
+Credential values never belong in JSON examples, logs or reports. Existing
+credential helpers read configured paths only at request time.
+
+### Stage order and checks
+
+Run unit commands below from wall, then the separately approved room checklist in
+`docs/usefulness-acceptance.md`. A unit pass never authorizes the next stage.
+
+| Stage | Exact switches, after prerequisites | Check |
+| --- | --- | --- |
+| 0 | Keep all new enabled/writes_enabled/speech_enabled flags false | `python3 -m pytest -q tests/usefulness tests/test_unit.py tests/test_knob_coverage.py`; packaged import check from installed wall cwd; baseline measurements |
+| 1 | listener plugins.usefulness.runtime.enabled=true, runtime enabled=true, attention.enabled=true, listener plugins.intent.attention.enabled=true; Agent OS attention.enabled=true, attention.speech_enabled=false | `python3 -m pytest -q tests/plugins/test_lp_attention.py`; wall-only fake event and guest redaction. Speech stays blocked pending endpoint/preflight/outbox/duck wiring |
+| 2 | runtime timers.enabled=true, listener plugins.intent.timers.enabled=true and its config.enabled=true; after Pocket admission streaming.enabled=true | `python3 -m pytest -q tests/test_conversation.py tests/test_timers.py tests/plugins/test_streaming_tts.py tests/usefulness`; timer restart, 20 turns, 10 cancellations and 10 outage trials |
+| 3 | runtime memory.writes_enabled=true AND brain usefulness file memory.writes_enabled=true; brain config usefulness_config_file points to that file | `cd brain && python3 -m pytest -q tests/test_turns_v2.py`; harmless remember/readback/forget after restart. Confirm only unclear intent |
+| 4 | runtime camera.enabled=true, listener plugins.intent.camera.enabled=true; brain usefulness vision.enabled=true and vision.cloud_enabled=true only after retention approval | `python3 -m pytest -q tests/vision`; indicator before capture/upload, ten off/guest/unplug trials, optical gate. Broker unsolicited cap six/hour |
+| 5 | runtime agent_view.enabled=true AND brain usefulness agent_view.enabled=true only after external pane/host release | brain turns-v2 gate plus exact R2 offline/receipt trials; no CAD/verified-port claims |
+
+### Remaining integration blockers
+
+- Agent OS attention needs durable listener enqueue/cancel, authoritative playback
+  preflight, delivery outbox, nudge gain and version-aware duck/restore. Quiet-hour
+  spoken/card-only behavior cannot be claimed end-to-end here.
+- Bind a trusted wall privacy event feed immediately to context invalidation,
+  camera guest/off, brain cancellation and actual audio sink stop. Sampling before
+  a turn is not an immediate transition guarantee. Unknown guest fails closed.
+- Bind actual acknowledged camera indicator leases on the brain side. No fabricated
+  lease; camera observation requests pass through the brain, not local capture.
+- Wall inbox currently has no authoritative privacy_generation; private typed
+  results remain suppressed until supplied. Receipts/tasks are transient only.
+- Follow-up hook runs after speaker wait; calibrated final audible timing and wall
+  listening_followup acknowledgement remain unaccepted. Timer output uses legacy
+  voice reporting, not dedicated timer cards; software-mute and timer stop-audio
+  binding remain open. Playback checks are not atomic final-sink fencing.
+- Local intent context deltas and M1 context_delta emission remain unimplemented.
+  Forget that bypasses generic cancel vocabulary and reaches brain dispatch; absent
+  a selected fact the brain asks for scope rather than guessing deletion.
+- Runtime config is not a complete closed schema. Nested Kokoro fallback pinning
+  across sentences needs another pass before enabling that optional last resort.

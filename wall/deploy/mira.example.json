@@ -5,6 +5,11 @@
   "unit_memory_max": "200M", "unit_cpu_quota": "40%", "unit_nice": 5, "unit_restart": "always", "unit_restart_sec": 3.0,
   "crash_window_s": 600, "crash_guard_after": 3, "crash_legacy_after": 4, "crash_guard_revert_s": 1800},
  "plugins": {
+  "attention.queue": {"enabled": false, "config": {}},
+  "intent.attention": {"enabled": false, "config": {}},
+  "intent.camera": {"enabled": false, "config": {"priority": 200}},
+  "intent.timers": {"enabled": false, "config": {"enabled": false, "priority": 120}},
+  "usefulness.runtime": {"enabled": false, "config": {"config_file": ""}},
   "loop.turns": {"enabled": true, "config": {"wait_speech": 4.0, "max_s": 10.0, "followup_s": 8.0, "followup_wait_s": 1.0,
     "followup_seed_chunks": 5, "wake_seed_chunks": 3, "preroll_chunks": 15, "offline_text": "Speech is offline",
     "events_max": 2000, "log_text": true,

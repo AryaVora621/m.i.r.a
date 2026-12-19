@@ -102,13 +102,16 @@ class FastBrain:
         self.last_route = ""
 
     # -- the turn
-    def ask(self, text, session_ttl, now, cancel=None, on_text=None):
+    def ask(self, text, session_ttl, now, cancel=None, on_text=None, *, context=None, source="voice", on_event=None):
         """The answer text. Raises HermesCancelled when `cancel` is set (the response is closed: the brain stops) and
         HermesTimeout past `deadline_s` once she has started speaking; anything that goes wrong before that is handed to
         the fallback brain with the same arguments."""
         t0 = time.monotonic()
         conv = self.conversation if self.conversation and now - self.last_used <= self.conversation_ttl else None
         call = _Call()
+        call.turn_context, call.source, call.on_typed_event = context, source, on_event
+        if context is not None:
+            conv = context["conversation_id"]
         threading.Thread(target=self._run, args=(call, text, conv, on_text), daemon=True).start()
         route = self._wait(call, cancel, t0)
         if call.conversation:
@@ -118,9 +121,13 @@ class FastBrain:
         if route == "cancelled":
             raise HermesCancelled()
         if route == "done":
-            self._note_actions(call)
+            if context is None:
+                self._note_actions(call)
             reply = str(call.payload.get("text") or "").strip()
             return reply or call.spoken.strip()
+        if context is not None:
+            # Never repeat a possibly submitted mutation through a context-unaware brain.
+            return self._apology(call.spoken) if spoken else self.fail_reply
         if not spoken:
             fallback = self.fallback()
             if route == "escalate":
@@ -199,7 +206,10 @@ class FastBrain:
                 if call.abandoned:
                     return conn.close()
                 call.sock = conn.sock
-            body = json.dumps({"text": text, "conversation": conv, "source": "voice"}).encode()
+            payload = {"text": text, "conversation": conv, "source": "voice"}
+            if getattr(call, "turn_context", None) is not None:
+                payload.update(context=call.turn_context, source=call.source)
+            body = json.dumps(payload).encode()
             conn.request("POST", f"{parts.path.rstrip('/')}/v1/turn", body, {
                 "Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"})
             resp = conn.getresponse()
@@ -234,6 +244,20 @@ class FastBrain:
 
     def _on_event(self, call, event, data, on_text):
         """True when the stream is over."""
+        context = getattr(call, "turn_context", None)
+        if context is not None:
+            if call.abandoned:
+                return True
+            if data.get("turn_id") != context["turn_id"] or data.get("generation") != context["generation"]:
+                return False
+            if event in ("result", "receipt", "task_status", "context_delta"):
+                callback = getattr(call, "on_typed_event", None)
+                if callback is not None:
+                    try:
+                        callback(event, data)
+                    except Exception as exc:
+                        log(f"typed event delivery failed: {type(exc).__name__}")
+                return False
         if event == "meta":
             call.conversation = str(data.get("conversation") or "") or None
             call.meta = True

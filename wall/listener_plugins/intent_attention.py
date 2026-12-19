@@ -62,6 +62,9 @@ def parse_attention(text):
 
 
 class AttentionIntent:
+    name, mark, log_name = 'intent.attention', 'attention', 'attention'
+    done_reply = 'Attention request handled.'
+    fail_reply = 'Attention controls are unavailable.'
     priority = 110
 
     def __init__(self, *, control=None, inbox=None, selection=lambda: None, volume=None, quiet_until=None):

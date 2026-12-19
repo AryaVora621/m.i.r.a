@@ -121,8 +121,8 @@ class IntentTimers(PluginBase):
 SPEC = PluginSpec(
     name="intent.timers", kind="intent", version="1", machine="listener", provides=("intent",),
     summary="Persistent local timers, stop and snooze.", create=lambda ctx, cfg: IntentTimers(ctx, cfg),
-    order=145, toggle="live", knobs=(
+    order=145, toggle="live", required=False, default_enabled=False, knobs=(
         Knob("enabled", "bool", False, "Enable timer intents after the shared store is wired."),
-        Knob("priority", "int", 120, "Higher runs first among intents.", min=0, max=1000),
+        Knob("priority", "int", 120, "Higher runs first among intents.", unit="rank", min=0, max=1000),
     ), tests=("wall/tests/test_timers.py",),
 )

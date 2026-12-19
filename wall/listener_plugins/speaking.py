@@ -397,6 +397,9 @@ class Speaker:
                 buffered = []
                 size = 0
                 def play(chunk):
+                    allowed = getattr(lis, "_usefulness_playback_allowed", lambda t: t.live)
+                    if not allowed(turn):
+                        raise SpeechOffline("stale playback")
                     # Reserve 300 ms staging plus 200 ms producer/queue PCM.
                     playback_budget = max(100, cfg.max_buffer_ms - 500)
                     if not stream.play_pcm(chunk.pcm, turn.cancel, lis.rep.set_level, playback_budget):
@@ -497,6 +500,9 @@ class Speaker:
     def _stream_chunk(self, stream, ch, wav, pcm):
         """Hand one chunk to the stream with its level and caption events (what `_say_file` does for a clip)."""
         lis, t = self.lis, self.t
+        allowed = getattr(lis, "_usefulness_playback_allowed", lambda turn: turn.live)
+        if not allowed(t):
+            raise SpeechOffline("stale playback")
         captions = on_caption = None
         if self.caption_sync:
             heard = lis._heard
@@ -625,7 +631,8 @@ class Speaker:
         import os
         import tempfile
         lis = self.lis
-        if not self.t.live:
+        allowed = getattr(lis, "_usefulness_playback_allowed", lambda t: t.live)
+        if not self.t.live or not allowed(self.t):
             return  # cancelled between the launch decision and here: no sound after a barge-in
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             f.write(wav)
