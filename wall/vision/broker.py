@@ -107,11 +107,12 @@ class CameraBroker:
         with self.lock:
             if reason == 'voice':
                 self.voice_off = True
-                self.store.save_switch('voice_off', True)
             if reason == 'guest':
                 self.guest = True
-                self.store.save_switch('guest', True)
+            # Invalidate first: a storage failure must never leave a frame or upload alive.
             self._invalidate(reason)
+            if reason in ('voice', 'guest'):
+                self._persist('voice_off' if reason == 'voice' else 'guest', True)
             return {'state': 'off', 'privacy_generation': self.privacy_generation, 'frames_remaining': 0}
 
     def set_guest(self, enabled):
@@ -119,9 +120,16 @@ class CameraBroker:
             raise CameraError('invalid_guest', 400)
         with self.lock:
             self.guest = enabled
-            self.store.save_switch('guest', enabled)
             self._invalidate('guest' if enabled else 'cancel')
+            self._persist('guest', enabled)
             return self.snapshot()
+
+    def _persist(self, name, value):
+        # The in-memory switch stays authoritative; a failed write is not allowed to undo an off or guest switch.
+        try:
+            self.store.save_switch(name, value)
+        except Exception:
+            pass
 
     def on(self):
         with self.lock:
