@@ -46,6 +46,10 @@ def load_specs(root: Path) -> tuple[list[PluginSpec], list[str]]:
             except ImportError as exc:
                 warnings.append(f"{pkg} not importable: {exc}")
                 continue
+            if not callable(getattr(module, "specs", None)):
+                # A listener release ships only speech_plugins/tts_streaming.py, a namespace package with no registry.
+                warnings.append(f"{pkg} has no plugin registry here")
+                continue
             specs.extend(module.specs())
     finally:
         if added:
