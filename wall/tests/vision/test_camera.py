@@ -362,3 +362,14 @@ def test_pending_expiry_and_unknown_wall_generation_fail_closed(setup_broker):
     assert broker.lease_snapshot() is None
     assert broker.privacy_generation == 5
     assert not broker.indicator_status(lease)['acknowledged']
+
+
+def test_broker_guest_on_is_never_stale(setup_broker):
+    broker, _, _, _ = setup_broker()
+    broker.set_guest(False, 7)
+    broker.set_guest(True, 2)
+    assert broker.guest is True and broker.privacy_generation == 7
+    with pytest.raises(CameraError):
+        broker.set_guest(False, 7)
+    broker.set_guest(False, 8)
+    assert broker.guest is False

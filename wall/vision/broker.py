@@ -137,10 +137,14 @@ class CameraBroker:
             elif type(privacy_generation) is not int or privacy_generation < 0:
                 raise CameraError('invalid_generation', 400)
             elif self.privacy_generation is not None:
-                if privacy_generation < self.privacy_generation:
-                    raise CameraError('stale_generation', 409)
-                if privacy_generation == self.privacy_generation:
-                    if enabled != self.guest:
+                if enabled:
+                    # Guest on is never stale: apply it and keep the highest generation seen.
+                    privacy_generation = max(privacy_generation, self.privacy_generation)
+                    if self.guest and privacy_generation == self.privacy_generation:
+                        return self.snapshot()
+                elif privacy_generation <= self.privacy_generation:
+                    # Leaving guest needs a strictly newer generation than the one that entered it.
+                    if privacy_generation < self.privacy_generation or self.guest:
                         raise CameraError('stale_generation', 409)
                     return self.snapshot()
             self.guest = enabled

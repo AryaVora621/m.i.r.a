@@ -223,3 +223,18 @@ def test_brain_cannot_substitute_callback_for_broker_ack():
     with pytest.raises(CameraError, match='indicator_unavailable'):
         client.observe('Describe', turn_id=uid(), generation=1, privacy_generation=7)
     assert '/v1/camera/capture' not in calls
+
+
+def test_guest_push_is_never_stale():
+    from listener_plugins.usefulness_runtime import UsefulnessRuntime
+    class Loop:
+        conversation = None
+        def configure_usefulness(self, **kw): pass
+    rt = UsefulnessRuntime({"enabled": True}, Loop())
+    rt.apply_privacy(False, 9)
+    rt.apply_privacy(True, 3)
+    assert rt.guest is True and rt.privacy_generation == 9
+    with pytest.raises(ValueError):
+        rt.apply_privacy(False, 9)
+    rt.apply_privacy(False, 10)
+    assert rt.guest is False

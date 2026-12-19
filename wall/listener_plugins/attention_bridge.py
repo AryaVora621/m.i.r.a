@@ -170,11 +170,11 @@ class AttentionBridge:
             generation = body['privacy_generation']
             if type(generation) is not int or not 0 <= generation <= 2147483647:
                 raise QueueError('invalid_generation')
-            previous = self.runtime.privacy_generation
-            if previous is not None and (generation < previous or
-                    (generation == previous and body['guest'] != self.runtime.guest)):
+            # apply_privacy always accepts a move to guest and fences only a move out of it.
+            try:
+                self.runtime.apply_privacy(body['guest'], generation)
+            except ValueError:
                 raise QueueError('stale_generation', 409)
-            self.runtime.apply_privacy(body['guest'], generation)
             return 200, {'applied': True}
         if path == '/v1/attention/cancel':
             if body.keys() != {'request_id', 'delivery_id'}:

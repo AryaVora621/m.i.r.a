@@ -49,8 +49,13 @@ class UsefulnessRuntime:
         return True
 
     def apply_privacy(self, guest, generation):
-        if (type(guest) is not bool or type(generation) is not int or generation < self._max_generation
-                or (generation == self._max_generation and self._pushed_guest != guest)):
+        if type(guest) is not bool or type(generation) is not int:
+            raise ValueError("invalid privacy push")
+        if guest:
+            # Moving toward more privacy is always applied, whatever its generation; it can never be stale.
+            generation = max(generation, self._max_generation)
+        elif generation < self._max_generation or (generation == self._max_generation and self._pushed_guest is True):
+            # Only lowering privacy is fenced: it needs a strictly newer generation than the last guest push.
             raise ValueError("stale privacy generation")
         if generation == self.privacy_generation and guest == self.guest:
             return
