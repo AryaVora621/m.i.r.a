@@ -82,5 +82,10 @@ class MetadataStore:
             fd = os.open(self.failsafe, os.O_CREAT | os.O_WRONLY, 0o600)
             os.close(fd)
 
+    def clear_switch_failure(self):
+        # Only an explicit owner "camera on" that saved successfully clears the failsafe.
+        if self.failsafe is not None:
+            self.failsafe.unlink(missing_ok=True)
+
     def close(self):
         self.db.close()

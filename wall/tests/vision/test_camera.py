@@ -301,3 +301,12 @@ def test_failed_switch_save_blocks_next_start(setup_broker):
     broker.off('voice')
     assert broker.voice_off is True and broker.snapshot()['persist_failed'] is True
     assert broker.store.load_switches() == (True, True)
+
+
+def test_owner_camera_on_clears_failsafe(setup_broker):
+    broker, _, _, _ = setup_broker()
+    broker.store.mark_switch_failure()
+    assert broker.store.load_switches() == (True, True)
+    broker.guest = False
+    broker.on()
+    assert broker.store.load_switches() == (False, False)

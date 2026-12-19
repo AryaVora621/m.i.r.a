@@ -151,6 +151,9 @@ class CameraBroker:
                 self.voice_off = previous
                 raise
             self.store.save_switch('voice_off', False)
+            self.store.save_switch('guest', self.guest)
+            self.store.clear_switch_failure()
+            self.persist_failed = False
             self.state = 'armed'
             return self.snapshot()
 

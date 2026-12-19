@@ -58,3 +58,11 @@ CameraObservation builder includes exact spec fields and additive `text,confiden
 Install Pillow, ffmpeg and an official Anthropic SDK compatible with the configured model in the approved service environment. No dependencies were installed here. Unit assumes `/home/mira/mira/wall/.venv`; verify actual path. Create state directory and provision credential files with owner-only permissions externally. The user unit does not set User=mira because it runs in mira's user manager. Verify user-namespace support for ProtectSystem/ProtectHome and device-group permissions on nano. Do not enable PrivateDevices, which would hide the selected camera. Device-specific udev permissions/cgroup allowlisting are a deployment gate; this unit alone is not a hardware access sandbox. A process lock prevents cooperating broker instances from opening the camera twice; an unrelated process with device access is outside that guarantee.
 
 No frames are intentionally written to disk; buffers, JPEG codec and SDK can hold transient copies. Python cannot guarantee secure memory erasure, no swap, or reclaim bytes already transmitted. Assess swap, core dumps, tracing and provider retention before enabling. LimitCORE=0 and in-process RLIMIT_CORE are supplied. Disable SDK HTTP debug/body tracing in deployment. Resource planning envelope is 0.10-0.40 GiB transient CPU memory, no resident GPU model, not a measured nano peak. MemoryMax=400M is a service guard, not runtime acceptance. Test wall/voice contention and cancellation under real load later.
+
+
+## Recovering from a failed privacy-switch save
+
+If "camera off" or guest mode could not be saved, the broker writes `privacy-switch-failed` next to its state file and
+reports `persist_failed: true` in `/v1/camera/state`. Every restart then comes up with the camera off and guest mode on.
+To clear it, fix the storage problem (usually a full disk), turn guest mode off from the wall settings, then say
+"camera on". A successful save removes the marker.
