@@ -220,6 +220,15 @@ class Listener:
         self._hit_mark = None
         self._turn = None           # the running worker's _Turn (live microphone only)
         self._turn_seq = 0
+        runtime = core.service('usefulness', None)
+        if runtime is not None:
+            runtime.cancel_active = self._privacy_stop
+            bridge = getattr(runtime, 'bridge', None)
+            if bridge:
+                bridge.room = self._attention_room
+                bridge.queue.stop = lambda delivery: self._privacy_stop()
+                bridge.queue.duck = lambda: self._audio('duck') is not False
+                bridge.queue.restore = lambda token: self._audio('unduck')
 
     # -- helpers
     def heard_texts(self):
@@ -591,7 +600,67 @@ class Listener:
         self.followup_until = self.src.clock() + self.a.followup_s
         self._mark("followup", f"{self.a.followup_s}s")
 
+    def _privacy_stop(self):
+        if self._turn is not None:
+            self._turn.cancel.set()
+        attention = getattr(self, '_attention_turn', None)
+        if attention is not None:
+            attention.cancel.set()
+        self.playback.stop()
+        self.followup_until = 0.0
+
+    def _attention_room(self):
+        return dict(physical_mute=getattr(self.mute, 'state', None) != 'live',
+            muted=getattr(self, 'software_muted', False), active_turn=self._turn is not None,
+            confirmation=False, music=True)
+
+    def _attention_boundary(self):
+        runtime = self.core.service('usefulness', None)
+        bridge = getattr(runtime, 'bridge', None)
+        if not bridge:
+            return
+        with bridge.lock:
+            room = bridge.room_state()
+            bridge.queue.enforce_room(room)
+            item = bridge.queue.claim_at_turn_boundary(room)
+            if not item:
+                return
+            turn = _Turn()
+            turn.attention_delivery = item['delivery_id']
+            self._attention_turn = turn
+        def play():
+            def deadline():
+                with bridge.lock:
+                    bridge.queue.cancel(item['delivery_id'], 'max_duration')
+            timer = threading.Timer(item['max_s'], deadline)
+            timer.daemon = True
+            timer.start()
+            try:
+                self.say(item['text'], turn)
+                with bridge.lock:
+                    if item['delivery_id'] in bridge.queue._items:
+                        bridge.queue.terminal(item['delivery_id'], 'completed' if not turn.cancel.is_set() else 'cancelled')
+            except Exception:
+                with bridge.lock:
+                    bridge.queue.terminal(item['delivery_id'], 'failed', 'playback_failed')
+            finally:
+                timer.cancel()
+                turn.done.set()
+        threading.Thread(target=play, name='mira-attention', daemon=True).start()
+
     def _usefulness_playback_allowed(self, turn):
+        delivery = getattr(turn, 'attention_delivery', None)
+        if delivery:
+            runtime = self.core.service('usefulness', None)
+            bridge = getattr(runtime, 'bridge', None)
+            if not bridge or not turn.live:
+                return False
+            with bridge.lock:
+                if not bridge.queue.before_playback(delivery, bridge.room_state()):
+                    return False
+                if bridge.queue._items[delivery]['state'] == 'claimed':
+                    bridge.queue.started(delivery)
+                return True
         context = getattr(turn, "context", None)
         if context is not None and not self._lc.conversation.is_current(context["turn_id"], context["generation"]):
             return False
@@ -604,6 +673,9 @@ class Listener:
     def _timer_boundary(self):
         runtime = self.core.service("usefulness", None)
         if runtime is None or runtime.timers is None or self._turn is not None:
+            return
+        bridge = getattr(runtime, 'bridge', None)
+        if bridge and bridge.queue.active:
             return
         now = time.monotonic()
         if now < getattr(self, "_timer_next_check", 0):
@@ -660,6 +732,10 @@ class Listener:
             t.done.set()
 
     def _dispatch(self, clip, verify, interrupted=False):
+        runtime = self.core.service('usefulness', None)
+        bridge = getattr(runtime, 'bridge', None)
+        if bridge:
+            bridge.cancel_all('in_turn')
         if not self._barge_on():
             self.handle_clip(clip, verify, None, interrupted)
             return
@@ -699,6 +775,7 @@ class Listener:
                         pre.clear()
                         fvad_on = False
                 if t is None and self.src.clock() >= self.followup_until:
+                    self._attention_boundary()
                     self._timer_boundary()
                     t = self._turn
                 c = self._read(report_level=t is None)

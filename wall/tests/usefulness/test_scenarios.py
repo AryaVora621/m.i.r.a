@@ -49,6 +49,12 @@ def runtime(guest=False):
 def test_remember_typed_result_and_stale_generation():
     obj, hooks = runtime()
     context = obj.begin_turn(threading.Event())
+    # Before Agent OS pushes a privacy generation the runtime fails closed (bridge contract v1).
+    result = load_fixture("Result.valid-001")
+    result.update(request_id=context["request_id"], turn_id=context["turn_id"], generation=context["generation"])
+    assert not obj.deliver_event(context, "result", result)
+    obj.apply_privacy(False, 4)
+    context = obj.begin_turn(threading.Event())
     result = load_fixture("Result.valid-001")
     result.update(request_id=context["request_id"], turn_id=context["turn_id"], generation=context["generation"])
     result["spoken_summary"] = "I will remember that."

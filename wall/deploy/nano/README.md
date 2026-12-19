@@ -169,6 +169,21 @@ config device cuda and threads 2, then switch it on while switching tts.engine
 off. Never enable both tts providers. No model or wheel installation ran here.
 The checked-in speech.nano.json remains the legacy rollback, byte-for-byte.
 
+### M4 bridge acceptance limitations
+
+The bridge changes are unit-tested only and are not release-ready. The existing
+usefulness scenario that grants privacy through a GET now fails intentionally:
+authenticated `/v1/privacy` push is required. W0 must migrate that fixture under
+its test ownership rather than restore polling consent.
+
+The broker does not currently expose acknowledged leases in its state response.
+Brain rejects a missing lease before capture, but real wall acknowledgement binding
+is still blocked on that cross-service API. Never synthesize leases in the brain.
+Listener room music state is conservatively treated as playing; bind real cached
+music/physical/software mute state and prove atomic final-sink fencing, timer versus
+attention exclusion, and measured cancellation before enabling speech. Fake-player
+cancellation timing is not physical audio acceptance.
+
 ### Config keys
 
 Copy usefulness.nano.json to `/home/mira/.config/mira/usefulness.json` only during
@@ -191,8 +206,17 @@ live rebuild/rebinding is not accepted. Runtime keys:
 - `conversation.context_ttl_s`, `followup_after_nudge`, `log_text`: W2 hooks;
   followup duration stays `loop.turns.followup_s`, no duplicate duration knob.
 - `timers.enabled`, `timers.path`: one private SQLite owner, bounded active timers.
-- `attention.enabled`, `speech_enabled`: controls binding and future speech gate.
-  Speech is NOT wired. `origin`, `token_file`: dedicated loopback hook credential.
+- `attention.enabled`, `speech_enabled`: intent binding and bridge speech gate.
+  Keep `speech_enabled=false` until the remaining integration blockers below pass.
+  `origin`, `token_file`: dedicated loopback bridge credential; default token path
+  `/home/mira/.config/mira/attention.token`, never a token value in JSON.
+  `outbox_path`: `/home/mira/.local/state/mira-attention/outbox.sqlite3`, mode 0600.
+  Outcomes retry until HTTP 200 or 24 hours. Request receipts last seven days.
+  Interrupted deliveries become failed outcomes after restart, not replayed speech.
+  Control HTTP exposes GET `/v1/attention/preflight` and POST
+  `/v1/attention/speak`, `/v1/attention/cancel`, `/v1/privacy` with this token.
+  Authenticated privacy pushes alone grant authority; before the first push,
+  private results, memory and camera remain guest-blocked. Inbox GET is not consent.
 - `attention.night_start=22:00`, `night_end=07:00`, `timezone=America/New_York`,
   `focus_speech=true`, `music_speech=true`, `duck_music=true`: owner policy pinned
   for Agent OS integration, not independently enforced by the listener scheduler.

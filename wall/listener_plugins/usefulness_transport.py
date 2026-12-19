@@ -24,7 +24,10 @@ class LocalJSON:
         self.origin, self.token_file, self.timeout = origin.rstrip("/"), token_file, timeout
         self.opener = opener or build_opener(ProxyHandler({}), _NoRedirect())
 
-    def call(self, method, path, body=None):
+    def post_status(self, path, body):
+        return self.call('POST', path, body, status_only=True)
+
+    def call(self, method, path, body=None, *, status_only=False):
         if not path.startswith("/") or path.startswith("//") or "#" in path:
             raise ValueError("invalid hook path")
         encoded = None if body is None else json.dumps(body).encode()
@@ -36,6 +39,8 @@ class LocalJSON:
         req = Request(self.origin + path, data=encoded, method=method,
                       headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         with self.opener.open(req, timeout=self.timeout) as response:
+            if status_only:
+                return response.status
             data = response.read(131073)
         if len(data) > 131072:
             raise ValueError("response too large")

@@ -89,6 +89,17 @@ class AttentionQueue:
             self._requests = {key: value for key, value in self._requests.items() if value[2] >= now - 7 * 86400}
             return dict(result)
 
+    def enqueue_bridge(self, body):
+        """Validated v1 bridge envelope; the bridge owns durable idempotency."""
+        with self._lock:
+            self._expire()
+            if self._items:
+                raise QueueError('busy', 409)
+            delivery = body['delivery_id']
+            self._items[delivery] = dict(body, state='queued', duck_token=None,
+                deadline=self.monotonic() + (_epoch(body['expires_at']) - self.clock()))
+            return {'delivery_id': delivery, 'state': 'queued'}
+
     def _allowed(self, item, room):
         required = {'physical_mute', 'muted', 'guest', 'active_turn', 'confirmation', 'music'}
         if not required <= room.keys() or any(type(room[k]) is not bool for k in required):
@@ -97,7 +108,7 @@ class AttentionQueue:
             return False
         if self.monotonic() >= item['deadline'] or self.clock() >= _epoch(item['expires_at']):
             return False
-        if room['music'] and (self.duck is None or self.restore is None):
+        if room['music'] and item.get('duck_music', True) and (self.duck is None or self.restore is None):
             return False
         # Agent OS owns final freshness, night, presentation and quota policy.
         if self.recheck is None:
@@ -132,7 +143,7 @@ class AttentionQueue:
                 if item:
                     self.cancel(delivery_id, 'policy_changed')
                 return False
-            if room['music'] and item['duck_token'] is None:
+            if room['music'] and item.get('duck_music', True) and item['duck_token'] is None:
                 try:
                     item['duck_token'] = self.duck()
                 except Exception:

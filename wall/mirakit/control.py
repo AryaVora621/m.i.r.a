@@ -830,6 +830,26 @@ def start_server(core: CoreAPI, cfg: PluginConfig, *, machine: Literal["listener
             pass
 
         def _serve(self) -> None:
+            if machine == 'listener' and self.path.startswith(('/v1/attention/', '/v1/privacy')):
+                from listener_plugins.attention_bridge import error
+                runtime = core.service('usefulness', None)
+                bridge = getattr(runtime, 'bridge', None)
+                token_path = runtime.config.get('attention', {}).get('token_file', '') if runtime else ''
+                expected = _read_token(token_path) if token_path else b''
+                supplied = self.headers.get('Authorization', '').encode()
+                if not expected or not hmac.compare_digest(supplied, b'Bearer ' + expected):
+                    _send(self, 401, error('unauthorized'), close=True)
+                    return
+                try:
+                    self.connection.settimeout(2)
+                    body = _read_body(self) if self.command == 'POST' else None
+                    status, result = bridge.request(self.command, self.path, body) if bridge else (503, error('unavailable'))
+                except _BadRequest:
+                    status, result = 400, error('invalid_body')
+                except Exception:
+                    status, result = 503, error('unavailable')
+                _send(self, status, result, close=True)
+                return
             scope = authenticate(api.cfg, self.headers.get("Authorization", ""), machine)
             serve_request(api, self, self.path, scope)
 

@@ -360,9 +360,12 @@ class Speaker:
         self.inq.put(None)
 
     def _begin(self):
+        attention = getattr(self.t, 'attention_delivery', None)
         with self.t.lock:
-            self.t.ducked = True
-        self._duck = threading.Thread(target=self.lis._audio, args=("duck",), daemon=True, name="mira-duck")
+            self.t.ducked = not attention
+        # AttentionQueue owns the conditional duck and its restoration.
+        target = (lambda: None) if attention else lambda: self.lis._audio('duck')
+        self._duck = threading.Thread(target=target, daemon=True, name="mira-duck")
         self._duck.start()
         if getattr(self.lis.tts, "streaming_enabled", False) is True:
             self._play = threading.Thread(target=self._pcm_main, daemon=True, name="mira-pcm")

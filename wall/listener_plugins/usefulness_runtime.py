@@ -29,24 +29,30 @@ class UsefulnessRuntime:
                 self.timers = TimerStore(Path(config["timers"]["path"]).expanduser())
 
     def refresh_privacy(self):
-        guest, generation = True, None
-        try:
-            mode = self.attention.call("GET", "/api/hooks/attention")["mode"]
-            guest = mode.get("guest") is not False
-            value = mode.get("privacy_generation")
-            generation = value if type(value) is int and 0 <= value <= 2147483647 else None
-        except Exception:
-            pass
-        if guest != self.guest or generation != self.privacy_generation:
-            if self.loop.conversation:
-                self.loop.conversation.clear()
-            if self.results:
-                self.results.clear()
-            if self.cancel:
-                self.cancel.set()
-            self.cancel_active()
+        # Only an authenticated push grants a generation. Inbox polling cannot grant consent.
+        return self.privacy_generation is not None and not self.guest
+
+    def apply_privacy(self, guest, generation):
         self.guest, self.privacy_generation = guest, generation
-        return not guest
+        self.context = None
+        if self.loop.conversation:
+            self.loop.conversation.clear()
+        if self.results:
+            self.results.clear()
+        if self.cancel:
+            self.cancel.set()
+        self.cancel_active()
+        bridge = getattr(self, 'bridge', None)
+        if bridge:
+            bridge.cancel_all()
+        if self.camera and self.config.get('camera', {}).get('enabled') is True:
+            try:
+                self.camera.call('POST', '/v1/camera/guest',
+                    {'request_id': str(uuid4()), 'enabled': guest})
+            except Exception:
+                # Broker delivery failure must never grant local camera/memory authority.
+                self.guest, self.privacy_generation = True, None
+                raise
 
     def begin_turn(self, cancel=None, source="voice"):
         if not self.enabled:
@@ -96,6 +102,8 @@ class UsefulnessRuntime:
         return "Ask what you would like me to look at."
 
     def close(self):
+        if getattr(self, 'bridge', None):
+            self.bridge.close()
         if self.timers:
             self.timers.close()
         if self.enabled:
@@ -117,6 +125,10 @@ class RuntimePlugin(PluginBase):
                 return LocalJSON(values["origin"], str(Path(values["token_file"]).expanduser()))
             self.runtime = UsefulnessRuntime(config, loop, attention=transport("attention"),
                 results=ResultReporter(transport("results")), camera=transport("camera"))
+            from .attention_bridge import AttentionBridge, BridgeStore
+            self.runtime.bridge = AttentionBridge(self.runtime, BridgeStore(config['attention'].get(
+                'outbox_path', '~/.local/state/mira-attention/outbox.sqlite3')))
+            self.runtime.bridge.start_outbox(self.runtime.attention.post_status)
             self.ctx.effect(self.runtime.close, "usefulness runtime")
             for intent in self.ctx.all("intent"):
                 name = getattr(intent, "name", "")
@@ -129,7 +141,7 @@ class RuntimePlugin(PluginBase):
                     # Let brain observe with the current context; off/on remain immediate local controls.
                     intent.match = lambda text, match=original_match: (op if (op := match(text)) in ("on", "off") else None)
                 elif name == "intent.attention" and config.get("attention", {}).get("enabled") is True:
-                    intent.inbox = lambda: self.runtime.attention.call("GET", "/api/hooks/attention")
+                    intent.inbox = lambda: self.runtime.attention.call("GET", "/api/attention/inbox")
                     intent.control = lambda body: self.runtime.attention.call("POST", "/api/hooks/attention/control", body)
             from .usefulness_speech import build_streaming
             router = build_streaming(config.get("streaming", {}))

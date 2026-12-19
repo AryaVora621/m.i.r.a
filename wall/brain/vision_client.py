@@ -6,7 +6,7 @@ import time
 import urllib.request
 import urllib.error
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from urllib.parse import urlsplit
 from vision.models import CameraError
 
@@ -139,6 +139,11 @@ class VisionClient:
         state = self.transport.call('GET', '/v1/camera/state')
         pg = state['privacy_generation']
         lease = self.indicator_ready('capturing', pg)
+        try:
+            if not isinstance(lease, str) or str(UUID(lease)) != lease.lower():
+                raise ValueError()
+        except (ValueError, TypeError):
+            raise CameraError('indicator_unavailable', 503) from None
         if cancel.is_set():
             raise CameraError('cancelled')
         frame = self.transport.call('POST', '/v1/camera/capture', capture_request(turn_id, generation, purpose, lease, requested))
