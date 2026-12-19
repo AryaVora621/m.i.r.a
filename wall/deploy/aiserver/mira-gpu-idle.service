@@ -1,0 +1,17 @@
+[Unit]
+Description=Mira P40 idle marker (lets the voice service run only when no other non-Ollama GPU job is active)
+
+[Service]
+Type=simple
+User=aiserver
+EnvironmentFile=/etc/mira-tts/device.conf
+ExecStart=/usr/local/bin/mira-gpu-idle
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/mira-gpu
+
+[Install]
+WantedBy=multi-user.target

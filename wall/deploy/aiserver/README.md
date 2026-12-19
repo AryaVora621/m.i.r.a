@@ -111,3 +111,20 @@ Deployment gates: human audition, first-audible timing (not first network byte),
 Pocket identity/availability, numerical text, bounded queues including OS audio
 buffers, wake-to-stop, caption clock alignment, GPU coordinator, thermal/load/OOM,
 20 voice turns, outage/no duplicated words, combined wall soak, and license pins.
+
+## As deployed (2026-12-19)
+
+- Service `mira-tts.service` on aiserver runs as the existing `aiserver` user (the Pascal torch, Chatterbox source
+  and model cache live in its home), Python `venv311`, loopback 127.0.0.1:8772, config `/etc/mira-tts/config.json`
+  (`config.example.json`), device file `/etc/mira-tts/device.conf` (P40 UUID), token
+  `/home/aiserver/.config/mira-tts/auth-token` (0600). `idle_unload_s` is one year: the residency loop would
+  otherwise unload and reload the model every two minutes. Numba needs `NUMBA_CACHE_DIR=/var/cache/mira-tts/numba`.
+- GPU coordinator: `mira-gpu-idle.service` (`/usr/local/bin/mira-gpu-idle`) refreshes `/run/mira-gpu/idle` each second
+  only while the P40 runs nothing but Ollama and this service. BlockCast or any other GPU job removes it, new speech
+  gets 503 and nano uses Pocket. Nothing ever stops another GPU user.
+- Tunnel: nano user `mira` runs `mira-tts-tunnel.service` (user unit) with key `~mira/.ssh/mira_tts_tunnel` and pinned
+  host key `~mira/.ssh/known_hosts_aiserver`, to aiserver account `mira-tunnel` (nologin, root-owned home and
+  authorized_keys, `restrict,port-forwarding,permitopen="127.0.0.1:8772"`). Checked: a shell is refused and a forward to
+  any other port is "administratively prohibited". nano token copy: `/home/mira/.config/mira/aiserver-tts-token`.
+- Measured through the tunnel from nano: first audio 636-678 ms, RTF 0.35-0.54 (short lines), 2.2 GB VRAM beside
+  Ollama's 21 GB.

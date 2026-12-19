@@ -1,0 +1,3 @@
+# /home/mira-tunnel/.ssh/authorized_keys on aiserver (root-owned, 0644; .ssh and home root-owned so the account
+# cannot edit its own restrictions). Only a local forward to the voice port is allowed: no shell, no other ports.
+restrict,port-forwarding,permitopen="127.0.0.1:8772",command="/usr/sbin/nologin" ssh-ed25519 AAAA...nano-mira-tts-tunnel

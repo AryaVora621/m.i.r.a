@@ -1,21 +1,25 @@
 [Unit]
-Description=Mira private sentence PCM service
-After=network-online.target
-Wants=network-online.target
+Description=Mira realistic voice (Chatterbox Nano on the P40), loopback only, reached from nano over an SSH tunnel
+After=network-online.target mira-gpu-idle.service
+Wants=network-online.target mira-gpu-idle.service
 StartLimitIntervalSec=300
-StartLimitBurst=2
+StartLimitBurst=4
 
 [Service]
 Type=simple
-User=mira-tts
-Group=mira-tts
+# Runs as the existing unprivileged aiserver user: the Pascal-compatible torch, the Chatterbox source and the model
+# cache all live in its home, and a separate identity would mean loosening that home's permissions.
+User=aiserver
+Group=aiserver
 SupplementaryGroups=video render
 WorkingDirectory=/home/aiserver/tts-mira/app/wall
 Environment=PYTHONUNBUFFERED=1
 Environment=HF_HUB_OFFLINE=1
 Environment=TRANSFORMERS_OFFLINE=1
+# librosa's numba JIT needs a writable cache; home is read-only in this sandbox.
+Environment=NUMBA_CACHE_DIR=/var/cache/mira-tts/numba
 EnvironmentFile=/etc/mira-tts/device.conf
-ExecStart=/home/aiserver/tts-mira/venv/bin/python -m speech.remote_server --config /etc/mira-tts/config.json
+ExecStart=/home/aiserver/tts-mira/venv311/bin/python -m speech.remote_server --config /etc/mira-tts/config.json
 Restart=on-failure
 RestartSec=30
 TimeoutStopSec=5
@@ -30,8 +34,9 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/run/mira-gpu /var/cache/mira-tts
+ReadWritePaths=/run/mira-gpu
 CacheDirectory=mira-tts
+CacheDirectoryMode=0700
 MemoryHigh=5G
 MemoryMax=6G
 TasksMax=64

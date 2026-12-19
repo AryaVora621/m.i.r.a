@@ -1,0 +1,11 @@
+{
+  "bind": "127.0.0.1",
+  "port": 8772,
+  "token_file": "/home/aiserver/.config/mira-tts/auth-token",
+  "peers": ["127.0.0.1"],
+  "gpu_uuid": "GPU-18e932b3-4ab0-4a73-977c-4cc6b4c5b12a",
+  "gpu_lock": "/run/mira-gpu/tts.lock",
+  "idle_marker": "/run/mira-gpu/idle",
+  "root": "/home/aiserver/tts-mira",
+  "idle_unload_s": 31536000
+}

@@ -1,0 +1,13 @@
+# nano side, user unit for mira (~mira/.config/systemd/user/). Forwards nano 127.0.0.1:8772 to aiserver's loopback
+# voice service. The key can only forward that one port (see authorized_keys.tunnel.example).
+[Unit]
+Description=SSH tunnel to the Mira voice service on aiserver
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -T -i %h/.ssh/mira_tts_tunnel -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%h/.ssh/known_hosts_aiserver -L 127.0.0.1:8772:127.0.0.1:8772 mira-tunnel@192.168.1.178
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
