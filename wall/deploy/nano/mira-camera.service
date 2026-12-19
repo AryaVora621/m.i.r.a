@@ -1,0 +1,26 @@
+[Unit]
+Description=Mira single-owner desk camera broker
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/mira/mira/wall
+ExecStart=/home/mira/mira/wall/.venv/bin/python -m vision.server --config /home/mira/.config/mira/usefulness.json
+Restart=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/mira/.local/state/mira-camera
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+MemoryMax=400M
+TasksMax=32
+Nice=10
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=default.target

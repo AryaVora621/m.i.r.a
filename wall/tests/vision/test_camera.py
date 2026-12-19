@@ -1,0 +1,252 @@
+import json
+import threading
+from uuid import uuid4
+import pytest
+from vision.models import CameraError, VisionConfig
+from vision.regions import decode, crop
+from vision.server import CameraApplication, build_server, IndicatorLeases
+from vision.store import MetadataStore
+from brain.vision_client import capture_request, selection_request, analysis_request, AnthropicVisionProvider
+
+
+def capture(broker, requested=True):
+    body = capture_request(str(uuid4()), 2, 'desk_observation', str(uuid4()), requested)
+    frame = broker.capture(body)
+    selected = broker.select(selection_request(frame))
+    return frame, selected, analysis_request(selected['selection_id'], body['turn_id'], 2, 'What is visible?')
+
+
+def finish(broker, body):
+    accepted = broker.analyze(body)
+    # Executor barrier waits without polling or touching real hardware.
+    broker.executor.submit(lambda: None).result(timeout=3)
+    return broker.analysis(accepted['analysis_id'])
+
+
+def test_transitions_indicator_and_memory_only(setup_broker, tmp_path):
+    broker, backend, clock, seen = setup_broker()
+    before = set(tmp_path.rglob('*'))
+    def check_visible():
+        assert seen and seen[-1][0] == 'capturing'
+    backend.hook = check_visible
+    frame, selected, body = capture(broker)
+    assert broker.snapshot()['state'] == 'selecting'
+    assert seen[0][0] == 'capturing' and seen[0][2] == 0
+    assert broker.get_frame(frame['frame_ref'], frame['privacy_generation']).startswith(b'\xff\xd8')
+    result = finish(broker, body)
+    assert result['state'] == 'complete'
+    assert result['observation']['region'] == {'x': 0, 'y': 0, 'w': 1, 'h': 1}
+    assert broker.frame is None
+    assert broker.snapshot()['capture_state'] == 'cooldown'
+    clock.now += 2
+    assert broker.snapshot()['capture_state'] == 'idle'
+    assert set(tmp_path.rglob('*')) == before
+    for path in tmp_path.rglob('*'):
+        if path.is_file():
+            assert backend.data not in path.read_bytes()
+
+
+@pytest.mark.parametrize('kind', ['guest', 'off'])
+def test_invalidation_during_capture(setup_broker, kind):
+    broker, backend, clock, seen = setup_broker()
+    backend.hook = lambda: broker.set_guest(True) if kind == 'guest' else broker.off()
+    with pytest.raises(CameraError):
+        capture(broker)
+    assert broker.frame is None and backend.cancelled
+    assert broker.snapshot()['privacy_generation'] > 1
+
+
+def test_guest_during_upload_discards_response(setup_broker):
+    broker, backend, clock, seen = setup_broker()
+    entered, release = threading.Event(), threading.Event()
+    class Blocking:
+        def analyze(self, jpeg, question, cancel, timeout):
+            entered.set()
+            assert release.wait(2)
+            assert cancel.is_set()
+            return {'text': 'Late private result', 'confidence': 'high'}
+    broker.provider = Blocking()
+    _, _, body = capture(broker)
+    accepted = broker.analyze(body)
+    assert entered.wait(2)
+    broker.set_guest(True)
+    assert broker.frame is None
+    release.set()
+    broker.executor.submit(lambda: None).result(timeout=3)
+    result = broker.analysis(accepted['analysis_id'])
+    assert result['state'] == 'cancelled' and 'observation' not in result
+
+
+def test_device_missing_no_spin(setup_broker):
+    broker, backend, _, _ = setup_broker()
+    backend.present = False
+    with pytest.raises(CameraError, match='device_missing'):
+        capture(broker)
+    assert backend.calls == 0
+    assert broker.snapshot()['hardware_off'] == 'disconnected'
+
+
+def test_ttl_drops_frame_and_selection(setup_broker):
+    broker, _, clock, _ = setup_broker()
+    frame, _, _ = capture(broker)
+    clock.now += 60
+    broker.tick()
+    assert broker.frame is None and broker.selection is None
+    with pytest.raises(CameraError) as error:
+        broker.get_frame(frame['frame_ref'], frame['privacy_generation'])
+    assert error.value.status == 410
+
+
+def test_max_inflight_and_oversize(setup_broker):
+    broker, backend, _, _ = setup_broker(max_frame_bytes=1024)
+    backend.data = b'x' * 1025
+    with pytest.raises(CameraError) as error:
+        capture(broker)
+    assert error.value.status == 413
+    backend.data = b'not jpeg'
+    with pytest.raises(CameraError, match='invalid_jpeg'):
+        capture(broker)
+    broker2, _, _, _ = setup_broker()
+    capture(broker2)
+    with pytest.raises(CameraError, match='camera_busy'):
+        capture(broker2)
+
+
+def test_unacknowledged_indicator_blocks_device(setup_broker):
+    broker, backend, _, _ = setup_broker()
+    broker.indicator = lambda *_: False
+    with pytest.raises(CameraError, match='indicator_unavailable'):
+        capture(broker)
+    assert backend.calls == 0 and not broker.active
+
+
+def test_quota_requested_separate_restart(setup_broker):
+    broker, _, clock, _ = setup_broker(unsolicited_uploads_per_hour=1)
+    _, _, body = capture(broker, False)
+    assert finish(broker, body)['state'] == 'complete'
+    _, _, body = capture(broker, False)
+    assert finish(broker, body)['error'] == 'upload_quota'
+    _, _, body = capture(broker, True)
+    assert finish(broker, body)['state'] == 'complete'
+    other = MetadataStore(broker.cfg.state_file, clock)
+    try:
+        with pytest.raises(CameraError, match='upload_quota'):
+            other.reserve(False, 1)
+        other.reserve(True, 1)
+        with pytest.raises(CameraError, match='upload_quota'):
+            other.reserve(True, 1)
+    finally:
+        other.close()
+
+
+def test_regions_reject_bad_and_keep_expiration(setup_broker):
+    broker, _, _, _ = setup_broker()
+    frame, selection, _ = capture(broker)
+    for rect in ({'x': -0.1, 'y': 0, 'w': 1, 'h': 1}, {'x': 0, 'y': 0, 'w': float('nan'), 'h': 1}):
+        with pytest.raises(CameraError):
+            broker.select(selection_request(frame, rect))
+    req = selection_request(frame, {'x': 0.5, 'y': 0, 'w': 0.5, 'h': 1})
+    req['rotation'] = 90
+    result = broker.select(req)
+    assert result['expires_at'] == frame['expires_at']
+    image = decode(crop(broker.frame['data'], req['rect'], 90, broker.cfg), 4194304)
+    assert image.size == (24, 16)
+
+
+def test_authenticated_loopback_and_idempotency(setup_broker, capsys):
+    broker, backend, _, _ = setup_broker()
+    token = 'synthetic-only-bearer'
+    app = CameraApplication(broker, token)
+    for peer, authorization, expected in [('192.0.2.2', 'Bearer ' + token, 403), ('127.0.0.1', '', 401)]:
+        status, _, _ = app.request('GET', '/v1/camera/state', b'', peer=peer, authorization=authorization)
+        assert status == expected
+    with pytest.raises(ValueError):
+        CameraApplication(broker, '')
+    with pytest.raises(ValueError):
+        build_server(app, '0.0.0.0')
+    body = {'request_id': str(uuid4()), 'reason': 'voice'}
+    def call(value):
+        return app.request('POST', '/v1/camera/off', json.dumps(value).encode(), peer='127.0.0.1', authorization='Bearer ' + token)
+    first = call(body)
+    assert first == call(body)
+    assert call({**body, 'reason': 'cancel'})[0] == 409
+    assert token not in str(first) + capsys.readouterr().out + capsys.readouterr().err
+
+
+def test_fixed_device_configuration():
+    with pytest.raises(ValueError):
+        VisionConfig(device_by_id='/dev/video0')
+    with pytest.raises(ValueError):
+        VisionConfig.from_dict({'model_selected_device': '/dev/video0'})
+
+
+def test_indicator_leases_expire_and_are_generation_bound():
+    now = [0]
+    leases = IndicatorLeases(lambda: now[0])
+    lease = str(uuid4())
+    leases.acknowledge(lease, 1, 'capturing')
+    assert leases('capturing', 1, lease)
+    assert not leases('uploading', 1, lease)
+    assert not leases('capturing', 2, lease)
+    now[0] = 6
+    assert not leases('capturing', 1, lease)
+
+
+def test_provider_messages_are_bounded_and_do_not_read_credentials():
+    calls = []
+    class Client:
+        messages = None
+        def __init__(self): self.messages = self
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return type('Response', (), {'stop_reason': 'end_turn', 'content': [type('Text', (), {'type': 'text', 'text': 'Unreadable marking.'})()]})()
+        def close(self): pass
+    provider = AnthropicVisionProvider('configured-model', '/never/read', client_factory=lambda timeout: Client())
+    result = provider.analyze(b'synthetic-image', 'Read marking', threading.Event())
+    assert result['confidence'] == 'low'
+    assert calls[0]['max_tokens'] == 1024 and calls[0]['timeout'] == 15
+    assert calls[0]['messages'][0]['content'][0]['source']['media_type'] == 'image/jpeg'
+    assert 'synthetic-image' not in str(result)
+
+
+def test_expiry_during_upload_drops_late_result(setup_broker):
+    broker, _, clock, _ = setup_broker()
+    class Expiring:
+        def analyze(self, jpeg, question, cancel, timeout):
+            clock.now += 61
+            broker.tick()
+            assert cancel.is_set()
+            return {'text': 'Late result', 'confidence': 'low'}
+    broker.provider = Expiring()
+    _, _, body = capture(broker)
+    assert finish(broker, body)['state'] == 'cancelled'
+    assert broker.frame is None
+
+
+def test_cloud_disabled_no_provider_dispatch(setup_broker):
+    broker, _, _, _ = setup_broker(cloud_enabled=False)
+    _, _, body = capture(broker)
+    with pytest.raises(CameraError, match='cloud_disabled'):
+        broker.analyze(body)
+    assert broker.provider.calls == 0
+
+
+def test_off_on_does_not_override_guest_or_hardware(setup_broker):
+    broker, backend, _, _ = setup_broker()
+    broker.off()
+    with pytest.raises(CameraError, match='camera_off'):
+        capture(broker)
+    assert broker.on()['state'] == 'armed'
+    broker.set_guest(True)
+    with pytest.raises(CameraError, match='guest_mode'):
+        broker.on()
+    broker.set_guest(False)
+    backend.present = False
+    with pytest.raises(CameraError, match='device_missing'):
+        broker.on()
+
+
+def test_restart_epoch_invalidates_indicator_lease(setup_broker):
+    a, _, _, _ = setup_broker()
+    b, _, _, _ = setup_broker()
+    assert a.privacy_generation != b.privacy_generation

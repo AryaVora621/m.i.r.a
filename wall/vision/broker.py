@@ -1,0 +1,291 @@
+"""Single-frame owner. Privacy invalidation never waits for capture or inference."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import RLock, Event
+import time
+from uuid import uuid4
+from .models import CameraError, utc, uuid_field, strict
+from .regions import prepare, crop, validate_rect
+from .store import MetadataStore
+
+
+def capture_payload(frame):
+    return {k: frame[k] for k in ('capture_id', 'frame_ref', 'width', 'height', 'orientation', 'expires_at', 'privacy_generation', 'quality')}
+
+
+def observation_payload(result, frame, selection, source, model, generation, now):
+    """Conservative v1 observation: text is evidence, never verified electrical mapping."""
+    text = result.get('text', '')
+    if not isinstance(text, str) or len(text) > 4000:
+        raise CameraError('invalid_observation', 422)
+    confidence = result.get('confidence', 'low')
+    if confidence not in ('low', 'medium', 'high'):
+        raise CameraError('invalid_observation', 422)
+    return {'schema': 1, 'observation_id': str(uuid4()), 'capture_id': frame['capture_id'],
+            'selection_id': selection['selection_id'], 'expires_at': frame['expires_at'],
+            'source': source, 'model_id': model, 'markings': [],
+            'board': {'manufacturer': None, 'model': None, 'revision': 'unknown', 'evidence': [], 'confidence': 'low'},
+            'objects': [], 'limitations': ['Visual observation only; identity and electrical mapping are unverified.'],
+            'next_step': 'request_closeup', 'text': text, 'confidence': confidence,
+            'region': selection['transform']['rect'], 'transform': selection['transform'],
+            'generation': generation, 'privacy_generation': frame['privacy_generation'],
+            'captured_at': frame['captured_at'], 'observed_at': utc(now)}
+
+
+class CameraBroker:
+    def __init__(self, config, backend, indicator, provider=None, *, clock=time.time, monotonic=time.monotonic, store=None):
+        self.cfg, self.backend, self.indicator, self.provider = config, backend, indicator, provider
+        self.clock, self.monotonic = clock, monotonic
+        self.store = store or MetadataStore(config.state_file, clock)
+        self.lock, self.active = RLock(), False
+        # New random epoch fences stale wall leases and frame references after restart.
+        self.privacy_generation = uuid4().int >> 80
+        self.guest, self.voice_off = False, False
+        self.state, self.capture_state = 'off', 'idle'
+        self.frame, self.selection = None, None
+        self.cancel = Event()
+        self.analyses = {}
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='camera-analysis')
+        self.cooldown_until = 0
+
+    def _show(self, state, lease=None):
+        self.capture_state = state
+        # This callback must synchronously acknowledge a real visible indicator.
+        if not self.indicator(state, self.privacy_generation, lease):
+            if state in ('capturing', 'uploading'):
+                raise CameraError('indicator_unavailable', 503)
+
+    def _expire(self):
+        if self.frame and self.monotonic() >= self.frame['deadline']:
+            self._invalidate('expiry')
+        if self.capture_state == 'cooldown' and self.monotonic() >= self.cooldown_until:
+            self._show('idle')
+
+    def _gate(self, generation=None):
+        self._expire()
+        if self.guest:
+            raise CameraError('guest_mode', 403)
+        if not self.cfg.enabled or self.voice_off:
+            raise CameraError('camera_off', 403)
+        if not self.backend.available():
+            self._invalidate('hardware')
+            self.state = 'disabled'
+            raise CameraError('device_missing', 503)
+        if generation is not None and generation != self.privacy_generation:
+            raise CameraError('stale_generation', 409)
+
+    def snapshot(self):
+        with self.lock:
+            self._expire()
+            available = self.backend.available()
+            if not available and (self.frame or self.active):
+                self._invalidate('hardware')
+            if not available:
+                self.state = 'disabled'
+            return {'state': self.state, 'available': available,
+                    'hardware_off': 'unknown' if available else 'disconnected',
+                    'privacy_generation': self.privacy_generation, 'mode': self.cfg.capture_mode,
+                    'cloud_enabled': self.cfg.cloud_enabled, 'capture_state': self.capture_state,
+                    'generation': self.frame['generation'] if self.frame else None,
+                    'frames_remaining': int(self.frame is not None)}
+
+    def _invalidate(self, reason):
+        self.privacy_generation += 1
+        self.cancel.set()
+        self.backend.cancel()
+        self.frame = self.selection = None
+        for item in self.analyses.values():
+            item.pop('observation', None)
+            item['state'] = 'cancelled'
+            item['error'] = 'privacy_invalidated'
+        self.state = 'blocked' if reason == 'guest' else 'off'
+        self.cooldown_until = self.monotonic() + 1
+        self._show('cooldown')
+
+    def off(self, reason='voice'):
+        if reason not in ('voice', 'guest', 'cancel', 'expiry', 'hardware'):
+            raise CameraError('invalid_reason', 400)
+        with self.lock:
+            if reason == 'voice':
+                self.voice_off = True
+            if reason == 'guest':
+                self.guest = True
+            self._invalidate(reason)
+            return {'state': 'off', 'privacy_generation': self.privacy_generation, 'frames_remaining': 0}
+
+    def set_guest(self, enabled):
+        if type(enabled) is not bool:
+            raise CameraError('invalid_guest', 400)
+        with self.lock:
+            self.guest = enabled
+            self._invalidate('guest' if enabled else 'cancel')
+            return self.snapshot()
+
+    def on(self):
+        with self.lock:
+            self.voice_off = False
+            self._gate()
+            self.state = 'armed'
+            return self.snapshot()
+
+    def capture(self, body):
+        strict(body, ('request_id', 'turn_id', 'generation', 'purpose', 'indicator_lease_id', 'consent'), ('requested',))
+        uuid_field(body['request_id']); uuid_field(body['turn_id']); uuid_field(body['indicator_lease_id'])
+        if type(body['generation']) is not int or body['generation'] < 0 or body['purpose'] not in ('board_identification', 'holding', 'print_check', 'desk_observation', 'solder_check'):
+            raise CameraError('invalid_capture', 400)
+        strict(body['consent'], ('capture', 'cloud'))
+        if body['consent']['capture'] is not True or type(body['consent']['cloud']) is not bool or type(body.get('requested', True)) is not bool:
+            raise CameraError('capture_not_authorized', 403)
+        with self.lock:
+            self._gate()
+            if self.active or self.frame:
+                raise CameraError('camera_busy', 409)
+            self.active = True
+            self.cancel = Event()
+            cancel, pg = self.cancel, self.privacy_generation
+            self.state = 'capturing'
+            try:
+                self._show('capturing', body['indicator_lease_id'])
+            except Exception:
+                self.active, self.state = False, 'off'
+                self._show('idle')
+                raise
+        try:
+            data = self.backend.capture(cancel, self.cfg.max_frame_bytes)
+            data, width, height = prepare(data, self.cfg)
+            with self.lock:
+                self._gate(pg)
+                if cancel.is_set():
+                    raise CameraError('cancelled')
+                now = self.clock()
+                self.frame = dict(capture_id=str(uuid4()), frame_ref=str(uuid4()), width=width, height=height,
+                                  orientation=0, expires_at=utc(now + self.cfg.frame_ttl_s), privacy_generation=pg,
+                                  quality={'blur': 'unknown', 'exposure': 'unknown'}, captured_at=utc(now),
+                                  generation=body['generation'], turn_id=body['turn_id'], purpose=body['purpose'],
+                                  requested=body.get('requested', True), cloud=body['consent']['cloud'],
+                                  deadline=self.monotonic() + self.cfg.frame_ttl_s, data=data,
+                                  indicator_lease_id=body['indicator_lease_id'])
+                self.state = 'selecting'
+                self._show('idle')
+                return capture_payload(self.frame)
+        except Exception:
+            with self.lock:
+                if pg == self.privacy_generation:
+                    self._invalidate('cancel')
+            raise
+        finally:
+            with self.lock:
+                self.active = False
+
+    def get_frame(self, ref, privacy_generation):
+        with self.lock:
+            self._expire()
+            if not self.frame or self.frame['frame_ref'] != ref:
+                raise CameraError('frame_expired', 410)
+            self._gate(privacy_generation)
+            return self.frame['data']
+
+    def select(self, body):
+        strict(body, ('request_id', 'frame_ref', 'privacy_generation', 'rect', 'rotation'))
+        validate_rect(body['rect'])
+        with self.lock:
+            self.get_frame(body['frame_ref'], body['privacy_generation'])
+            if self.active:
+                raise CameraError('camera_busy', 409)
+            # Validate crop before changing selection; bytes are not retained twice.
+            crop(self.frame['data'], body['rect'], body['rotation'], self.cfg)
+            self.selection = {'selection_id': str(uuid4()), 'source_frame_ref': body['frame_ref'],
+                              'transform': {'rect': dict(body['rect']), 'rotation': body['rotation'], 'coordinates': 'original'},
+                              'expires_at': self.frame['expires_at']}
+            return dict(self.selection)
+
+    def analyze(self, body):
+        strict(body, ('request_id', 'selection_id', 'turn_id', 'generation', 'question', 'provider'), ('consent_id',))
+        if not isinstance(body['question'], str) or not 1 <= len(body['question']) <= 1000:
+            raise CameraError('invalid_question', 400)
+        with self.lock:
+            self._gate()
+            if self.active:
+                raise CameraError('camera_busy', 409)
+            if not self.selection or body['selection_id'] != self.selection['selection_id']:
+                raise CameraError('stale_selection')
+            if body['generation'] != self.frame['generation'] or body['turn_id'] != self.frame['turn_id']:
+                raise CameraError('stale_generation')
+            if body['provider'] != 'cloud':
+                raise CameraError('local_not_installed', 422)
+            if not (self.cfg.cloud_enabled and self.cfg.retention_verified and self.cfg.consent_policy_version and self.frame['cloud']):
+                raise CameraError('cloud_disabled', 403)
+            if self.provider is None:
+                raise CameraError('provider_unavailable', 503)
+            self.active = True
+            analysis_id = str(uuid4())
+            self.analyses = {analysis_id: {'state': 'running', 'generation': body['generation']}}
+            pg, cancel = self.privacy_generation, self.cancel
+            self.executor.submit(self._analyze, analysis_id, dict(body), pg, cancel)
+            return {'analysis_id': analysis_id, 'state': 'running'}
+
+    def _analyze(self, analysis_id, body, pg, cancel):
+        data = None
+        try:
+            with self.lock:
+                self._gate(pg)
+                frame, selection = dict(self.frame), dict(self.selection)
+                data = crop(frame.pop('data'), selection['transform']['rect'], selection['transform']['rotation'], self.cfg)
+                self._show('uploading', self.frame['indicator_lease_id'])
+                self._gate(pg)
+                self.store.reserve(frame['requested'], self.cfg.unsolicited_uploads_per_hour)
+                self.state = 'analyzing'
+            # Provider must check cancel immediately before dispatch, and close on cancellation.
+            result = self.provider.analyze(data, body['question'], cancel,
+                                           min(15.0, max(0.01, frame['deadline'] - self.monotonic())))
+            data = None
+            with self.lock:
+                self._gate(pg)
+                if cancel.is_set():
+                    raise CameraError('cancelled')
+                observation = observation_payload(result, frame, selection, body['provider'], self.cfg.provider_model,
+                                                  body['generation'], self.clock())
+                self.analyses[analysis_id] = {'state': 'complete', 'observation': observation, 'generation': body['generation']}
+                self.frame = self.selection = None
+                self.state = 'off'
+        except Exception as exc:
+            with self.lock:
+                if pg == self.privacy_generation:
+                    self.analyses[analysis_id] = {'state': 'failed', 'error': exc.code if isinstance(exc, CameraError) else 'provider_unavailable', 'generation': body['generation']}
+        finally:
+            data = None
+            with self.lock:
+                self.active = False
+                if pg == self.privacy_generation:
+                    self.frame = self.selection = None
+                    self.state = 'off'
+                    self.cooldown_until = self.monotonic() + 1
+                    self._show('cooldown')
+
+    def analysis(self, analysis_id):
+        with self.lock:
+            self._expire()
+            result = self.analyses.get(analysis_id)
+            if result is None:
+                raise CameraError('analysis_missing', 404)
+            if 'observation' in result:
+                from datetime import datetime
+                if datetime.fromisoformat(result['observation']['expires_at'].replace('Z', '+00:00')).timestamp() <= self.clock():
+                    result = self.analyses[analysis_id] = {'state': 'expired'}
+            return dict(result)
+
+    def cancel_analysis(self, analysis_id, generation):
+        with self.lock:
+            result = self.analyses.get(analysis_id)
+            if result is None or result.get('generation') != generation:
+                raise CameraError('stale_generation')
+            self._invalidate('cancel')
+            return {'state': 'cancelled'}
+
+    def tick(self):
+        with self.lock:
+            self._expire()
+
+    def close(self):
+        self.off('cancel')
+        self.executor.shutdown(wait=True, cancel_futures=True)
+        self.store.close()
