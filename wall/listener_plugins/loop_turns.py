@@ -15,6 +15,9 @@ class LoopSlot:
     """The `loop` service: the current values of the loop knobs, read by the facade through its args namespace."""
 
     def __init__(self, cfg):
+        self.conversation = None
+        self.metrics = None
+        self.usefulness_enabled = False
         self.update(cfg)
 
     def update(self, cfg):
@@ -27,6 +30,50 @@ class LoopSlot:
         self.cancel_words, self.cancel_after_barge = list(cfg.cancel_words), list(cfg.cancel_after_barge)
         self.cancel_reply = cfg.cancel_reply
         self.caption_sync = cfg.caption_sync
+        if self.conversation is not None:
+            self.conversation.followup_s = self.followup_s
+
+    def configure_usefulness(self, *, enabled=False, context_ttl_s=180,
+                             followup_after_nudge=False, log_text=False):
+        """W0 passes the external usefulness config; legacy plugin knobs stay unchanged."""
+        self.usefulness_enabled = bool(enabled)
+        if self.usefulness_enabled:
+            from mirakit.conversation import ConversationContext
+            from mirakit.turn_metrics import TurnMetrics
+            if self.conversation is None:
+                self.conversation = ConversationContext(context_ttl_s=context_ttl_s,
+                                                        followup_s=self.followup_s,
+                                                        followup_after_nudge=followup_after_nudge)
+                self.metrics = TurnMetrics(log_text=log_text)
+            self.conversation.followup_s = self.followup_s
+            self.conversation.context_ttl_s = context_ttl_s
+            self.conversation.followup_after_nudge = followup_after_nudge
+            self.metrics.log_text = log_text
+        elif self.conversation is not None:
+            self.conversation.clear()
+            self.conversation = self.metrics = None
+
+    def begin_turn(self, request_id=None):
+        return self.conversation.begin_turn(request_id) if self.conversation else None
+
+    def cancel_generation(self):
+        return self.conversation.cancel_generation() if self.conversation else None
+
+    def playback_finished(self, turn_id, generation, *, unsolicited=False):
+        if self.conversation:
+            return self.conversation.playback_finished(turn_id, generation, unsolicited=unsolicited)
+        return None
+
+    def dispatch_if_current(self, turn_id, generation, callback, *args, **kwargs):
+        if self.conversation:
+            return self.conversation.dispatch_if_current(turn_id, generation, callback, *args, **kwargs)
+        callback(*args, **kwargs)
+        return True
+
+    def timer_boundary(self, timers, ring, *, can_ring=False, guest=False):
+        if self.usefulness_enabled:
+            return timers.tick(ring, can_ring=can_ring, guest=guest)
+        return []
 
 
 class LoopTurns(PluginBase):
