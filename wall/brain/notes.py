@@ -193,6 +193,24 @@ class NotesIndex:
         self.built_at = 0.0
         self.building = False
         self.ready = False
+        self.guest = False
+        self.generation = 0
+        self.hidden_notes = set()
+
+    def invalidate(self, note_ref=None, *, tombstone=False):
+        """Fence in-flight rebuilds and hide deleted notes before source deletion."""
+        with self.lock:
+            self.generation += 1
+            if tombstone and note_ref:
+                self.hidden_notes.add(note_ref)
+            self.notes = {}
+            self.df = {}
+            self.ready = False
+            self.built_at = 0.0
+
+    def set_guest(self, guest):
+        self.guest = bool(guest)
+        self.invalidate()
 
     # -- building --------------------------------------------------------------------------------------------------
     def _scan(self):
@@ -219,6 +237,7 @@ class NotesIndex:
             if self.building:
                 return
             self.building = True
+            generation = self.generation
         try:
             found = self._scan()
             notes = dict(self.notes)
@@ -242,7 +261,8 @@ class NotesIndex:
                 for t in seen:
                     df[t] = df.get(t, 0) + 1
             with self.lock:
-                self.notes, self.df, self.built_at, self.ready = notes, df, time.monotonic(), True
+                if generation == self.generation and not self.guest:
+                    self.notes, self.df, self.built_at, self.ready = notes, df, time.monotonic(), True
         except Exception as e:
             if self.log:
                 self.log.write(route="notes_error", error=type(e).__name__)
@@ -268,7 +288,10 @@ class NotesIndex:
         if not q:
             return []
         with self.lock:
-            notes, n_docs = self.notes, max(1, len(self.notes))
+            if self.guest:
+                return []
+            notes = {p: n for p, n in self.notes.items() if n.rel not in self.hidden_notes}
+            n_docs = max(1, len(notes))
         qkey = squash(text)
         status_q = bool(STATUS_QUERY.search(text))
         scored = []
@@ -304,9 +327,12 @@ class NotesIndex:
     def lookup(self, text, prefer=None, min_score=MIN_SCORE):
         """(block, note_path) or ("", None). Raises nothing."""
         try:
-            if not self.ready:
-                return "", None
-            self._maybe_refresh()
+            if not self.guest:
+                self._maybe_refresh()
+            with self.lock:
+                if not self.ready or self.guest:
+                    return "", None
+                generation = self.generation
             hits = self.search(text, prefer)
             if not hits:
                 return "", None
@@ -327,7 +353,11 @@ class NotesIndex:
                     continue
                 if score >= (0.55 if same else 0.8) * top:
                     picked.append((score, n, s))
-            return render_block(picked), picked[0][1].rel
+            block = render_block(picked)
+            with self.lock:
+                if self.guest or generation != self.generation:
+                    return "", None
+                return block, picked[0][1].rel
         except Exception as e:
             if self.log:
                 self.log.write(route="notes_error", error=type(e).__name__)
@@ -383,3 +413,49 @@ def render_block(picked):
         if budget <= 80:
             break
     return "\n".join(lines)
+
+
+class FactStore:
+    """Owned fact blocks in the private ledger; remote note writes use a trusted adapter.
+
+    Tombstones are durable and never returned by retrieval, even when the writer is offline.
+    """
+    def __init__(self, task_store):
+        self.store = task_store
+        with self.store.transaction() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS memory_facts (
+                fact_id TEXT PRIMARY KEY, scope TEXT NOT NULL, body TEXT NOT NULL,
+                hidden INTEGER NOT NULL DEFAULT 0)''')
+
+    def save(self, fact, *, hidden=False):
+        from tasks import canonical
+        with self.store.transaction() as db:
+            db.execute('INSERT INTO memory_facts VALUES (?,?,?,?)',
+                       (fact['fact_id'], fact['scope'], canonical(fact), int(hidden)))
+
+    def reveal(self, fact_id):
+        with self.store.transaction() as db:
+            db.execute('UPDATE memory_facts SET hidden=0 WHERE fact_id=? AND hidden!=2', (fact_id,))
+
+    def get(self, fact_id, *, include_hidden=False):
+        import json
+        with self.store.lock:
+            row = self.store.db.execute('SELECT body,hidden FROM memory_facts WHERE fact_id=?',
+                                        (fact_id,)).fetchone()
+            return json.loads(row[0]) if row and (include_hidden or not row[1]) else None
+
+    def retrieve(self, scope):
+        import json
+        with self.store.lock:
+            return [json.loads(r[0]) for r in self.store.db.execute(
+                'SELECT body FROM memory_facts WHERE scope=? AND hidden=0 ORDER BY rowid', (scope,))]
+
+    def tombstone(self, fact_id):
+        with self.store.transaction() as db:
+            db.execute('UPDATE memory_facts SET hidden=2 WHERE fact_id=?', (fact_id,))
+
+    def hidden(self):
+        import json
+        with self.store.lock:
+            return [json.loads(r[0]) for r in self.store.db.execute(
+                'SELECT body FROM memory_facts WHERE hidden=2')]

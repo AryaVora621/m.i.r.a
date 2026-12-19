@@ -52,8 +52,8 @@ def default_cmd(claude_bin, relay_name, payload):
 
 
 def relay(target, text, relay_cmd=None, claude_bin=None, bridge_session_id=None, sessions_dir=None, timeout=60.0,
-          cwd=None, log=None):
-    """True when the line was handed over. Never raises."""
+          cwd=None, log=None, propagate_timeout=False):
+    """True for handoff; never raises unless propagate_timeout is explicitly enabled."""
     claude_bin = claude_bin or expand_path(DEFAULTS["claude_bin"])
     bridge_session_id = bridge_session_id or DEFAULTS["relay_bridge_session_id"]
     sessions_dir = sessions_dir or expand_path(DEFAULTS["sessions_dir"])
@@ -73,6 +73,8 @@ def relay(target, text, relay_cmd=None, claude_bin=None, bridge_session_id=None,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=clean_env(),
                            cwd=cwd or None)
     except subprocess.TimeoutExpired:
+        if propagate_timeout:
+            raise
         if log:
             log.write(route="relay_error", error="timeout")
         return False
@@ -85,3 +87,32 @@ def relay(target, text, relay_cmd=None, claude_bin=None, bridge_session_id=None,
     if not ok and log:
         log.write(route="relay_error", error="rc=%s out=%s" % (p.returncode, out[:60]))
     return ok
+
+
+def relay_adapter(*, send=None, readback=None, validate_target=None, **relay_options):
+    """Register once with ReceiptStore; readback must correlate receipt ID and intent hash.
+
+    Legacy relay has no receiver acknowledgement. Without a readback callback it
+    can only report submitted, never delivered. No automatic resend on timeout.
+    """
+    from receipts import ActionAdapter
+
+    def dispatch(receipt, payload):
+        sender = send or relay
+        return sender(payload['target'], payload['text'], propagate_timeout=True, **relay_options)
+
+    return ActionAdapter(dispatch, readback or (lambda receipt, payload: None),
+                         requires_confirmation=True, validate_target=validate_target)
+
+
+def relay_with_receipt(store, request_id, target, text, *, task_id=None, target_revision=None,
+                       confirmation_id=None, payload_hash=None):
+    """Prepare exact target/text; a second call with bound confirmation dispatches once."""
+    target_id = target.get('session_id') or target.get('bridge_session_id')
+    receipt = store.prepare(request_id, 'session_reply', target_id,
+                            {'target': target, 'text': text}, task_id=task_id,
+                            target_revision=target_revision)
+    if confirmation_id is None:
+        return receipt
+    store.confirm(receipt['receipt_id'], confirmation_id, payload_hash)
+    return store.execute(receipt['receipt_id'])

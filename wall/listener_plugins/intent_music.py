@@ -70,6 +70,53 @@ class Music:
                 return {"error": "echo_down"}
             raise
 
+    def handle_verified(self, intent):
+        """W0's receipt-aware path. Legacy handle remains compatible until wiring.
+
+        Read /x/echo/status after dispatch; never substitute the requested track,
+        volume or state for the observed result. A timeout is not retried.
+        """
+        if intent not in DEFAULT_PATTERNS:
+            return None
+        before = None
+        if intent in ('next', 'volume_up', 'volume_down'):
+            before = self.call('GET', '/x/echo/status').get('player', {})
+        if intent in ('volume_up', 'volume_down'):
+            if not isinstance(before.get('volume'), (int, float)):
+                return 'The current volume could not be verified.'
+            wanted = max(0, min(100, int(before['volume']) +
+                               (self.volume_step if intent == 'volume_up' else -self.volume_step)))
+            result = self.call('POST', '/x/echo/volume', {'volume': wanted})
+        elif intent != 'status':
+            result = self.call('POST', '/x/echo/' + intent)
+        else:
+            result = {}
+        if result.get('error'):
+            return self.replies['echo_down']
+        try:
+            player = self.call('GET', '/x/echo/status').get('player', {})
+        except Exception:
+            return 'Command submitted; the current playback could not be verified.'
+        if intent in ('volume_up', 'volume_down'):
+            actual = player.get('volume')
+            return (self.replies['volume'].format(n=actual) if isinstance(actual, (int, float))
+                    else 'Command submitted; the current volume could not be verified.')
+        state = player.get('state')
+        if state == 'paused':
+            return self.replies['paused']
+        if state == 'playing':
+            track = player.get('track')
+            track = track if isinstance(track, dict) else player
+            title, artist = track.get('title'), track.get('artist')
+            summary = ('Playing ' + title[:160] + (' by ' + artist[:100] if isinstance(artist, str) else '') + '.'
+                       if isinstance(title, str) and title else self.replies['playing'])
+            if intent == 'next' and (not player.get('track') or player.get('track') == before.get('track')):
+                summary += ' Track change is not confirmed.'
+            return summary
+        if state in ('stopped', 'idle'):
+            return self.replies['nothing']
+        return 'The current playback could not be verified.'
+
     def handle(self, intent):
         r = self.replies
         if intent == "play":
