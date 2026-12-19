@@ -48,6 +48,8 @@ class VisionConfig:
     retention_verified: bool = False
     watch_enabled: bool = False
     token_file: str = ''
+    # Held only by the wall proxy: it may acknowledge the visible indicator and read state, nothing else.
+    wall_token_file: str = ''
     api_key_file: str = ''
     state_file: str = ''
     colour_gains: tuple = (1.0, 1.0, 1.0)

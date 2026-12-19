@@ -22,6 +22,7 @@ class MetadataStore:
             CREATE TABLE IF NOT EXISTS quota (at REAL NOT NULL, requested INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                 at REAL NOT NULL, status INTEGER NOT NULL, result TEXT);
+            CREATE TABLE IF NOT EXISTS switches (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
         ''')
         self.db.commit()
 
@@ -54,6 +55,23 @@ class MetadataStore:
     def finish(self, request_id, status, result):
         with self.lock, self.db:
             self.db.execute('UPDATE requests SET status=?,result=? WHERE id=?', (status, json.dumps(result), request_id))
+
+    def load_switches(self):
+        # Privacy switches survive restarts so "camera off" and guest mode cannot be undone by a crash.
+        # An unreadable store blocks capture; a fresh install (no rows) starts with both switches clear.
+        try:
+            with self.lock:
+                rows = dict(self.db.execute('SELECT name, value FROM switches').fetchall())
+            return bool(rows.get('voice_off', 0)), bool(rows.get('guest', 0))
+        except sqlite3.Error:
+            return True, True
+
+    def save_switch(self, name, value):
+        if name not in ('voice_off', 'guest'):
+            raise ValueError('unknown switch')
+        with self.lock, self.db:
+            self.db.execute('INSERT INTO switches VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
+                            (name, int(bool(value))))
 
     def close(self):
         self.db.close()

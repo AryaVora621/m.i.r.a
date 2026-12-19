@@ -20,7 +20,7 @@ Chatterbox Nano is sentence-pipelined, not native token streaming.
    respective service identities. No token value goes into JSON, unit, URL,
    journal, report, or command-line argument. Server reads the file at startup.
 3. Prepare `/etc/mira-tts/config.json` with keys below. Bind only loopback behind
-   a persistent authenticated encrypted tunnel, or the approved Tailscale
+   a persistent SSH tunnel from nano (the client accepts plain HTTP only to loopback), or HTTPS on the
    interface. Exact peer IP allowlist is mandatory. Forwarded headers are ignored.
    Bare unencrypted LAN HTTP is refused by both service and client.
 4. Set `CUDA_VISIBLE_DEVICES=GPU-<deployment-selected-P40-UUID>` in

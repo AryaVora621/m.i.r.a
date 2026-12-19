@@ -46,22 +46,40 @@ class IndicatorLeases:
 
 
 class CameraApplication:
-    def __init__(self, broker, token, indicator=None):
+    def __init__(self, broker, token, indicator=None, wall_token=None):
         if not isinstance(token, str) or len(token.strip()) < 16:
             raise ValueError('dedicated camera token is required')
+        if wall_token is not None and (not isinstance(wall_token, str) or len(wall_token.strip()) < 16
+                                       or hmac.compare_digest(wall_token.strip(), token.strip())):
+            raise ValueError('separate wall indicator token is required')
         self.broker, self._token, self.indicator = broker, token.strip(), indicator
+        self._wall_token = wall_token.strip() if wall_token else None
+
+    def role(self, authorization):
+        # Two credentials so the brain can never fake the indicator acknowledgement and the wall can never capture.
+        if hmac.compare_digest(authorization or '', 'Bearer ' + self._token):
+            return 'brain'
+        if self._wall_token and hmac.compare_digest(authorization or '', 'Bearer ' + self._wall_token):
+            return 'wall'
+        return None
 
     def request(self, method, target, body, *, peer, authorization):
         request_id = str(__import__('uuid').uuid4())
         try:
             if not loopback(peer):
                 raise CameraError('loopback_required', 403)
-            if not hmac.compare_digest(authorization or '', 'Bearer ' + self._token):
+            role = self.role(authorization)
+            if role is None:
                 raise CameraError('unauthorized', 401)
             if len(body) > MAX_BODY:
                 raise CameraError('request_too_large', 413)
             url = urlsplit(target)
             path, query = url.path, parse_qs(url.query)
+            if role == 'wall' and not ((method == 'GET' and path == '/v1/camera/state')
+                                       or (method == 'POST' and path == '/v1/camera/indicator')):
+                raise CameraError('forbidden_for_wall', 403)
+            if role == 'brain' and method == 'POST' and path == '/v1/camera/indicator':
+                raise CameraError('indicator_requires_wall', 403)
             if method == 'GET':
                 if path == '/v1/camera/state':
                     return 200, self.broker.snapshot(), {}
@@ -144,7 +162,7 @@ def make_handler(application):
 
         def _serve(self):
             # Authenticate before reading any body, including a slow sender.
-            authorized = loopback(self.client_address[0]) and hmac.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + application._token)
+            authorized = loopback(self.client_address[0]) and application.role(self.headers.get('Authorization', '')) is not None
             try:
                 size = int(self.headers.get('Content-Length', '0'))
                 if self.headers.get('Transfer-Encoding') or not 0 <= size <= MAX_BODY:
@@ -194,7 +212,9 @@ def main():
         from brain.vision_client import AnthropicVisionProvider
         provider = AnthropicVisionProvider(cfg.provider_model, cfg.api_key_file)
     broker = CameraBroker(cfg, V4L2Capture(cfg), indicator, provider)
-    app = CameraApplication(broker, token, indicator)
+    # Without a wall credential the indicator can never be acknowledged, so capture stays refused (fail closed).
+    wall_token = Path(cfg.wall_token_file).expanduser().read_text().strip() if cfg.wall_token_file else None
+    app = CameraApplication(broker, token, indicator, wall_token)
     server = build_server(app)
     stop = threading.Event()
     def reaper():

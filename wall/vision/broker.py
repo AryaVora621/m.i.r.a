@@ -39,7 +39,7 @@ class CameraBroker:
         self.lock, self.active = RLock(), False
         # New random epoch fences stale wall leases and frame references after restart.
         self.privacy_generation = uuid4().int >> 80
-        self.guest, self.voice_off = False, False
+        self.voice_off, self.guest = self.store.load_switches()
         self.state, self.capture_state = 'off', 'idle'
         self.frame, self.selection = None, None
         self.cancel = Event()
@@ -107,8 +107,10 @@ class CameraBroker:
         with self.lock:
             if reason == 'voice':
                 self.voice_off = True
+                self.store.save_switch('voice_off', True)
             if reason == 'guest':
                 self.guest = True
+                self.store.save_switch('guest', True)
             self._invalidate(reason)
             return {'state': 'off', 'privacy_generation': self.privacy_generation, 'frames_remaining': 0}
 
@@ -117,13 +119,21 @@ class CameraBroker:
             raise CameraError('invalid_guest', 400)
         with self.lock:
             self.guest = enabled
+            self.store.save_switch('guest', enabled)
             self._invalidate('guest' if enabled else 'cancel')
             return self.snapshot()
 
     def on(self):
         with self.lock:
+            # Clear the voice switch only if every other gate passes; a refused "on" leaves the camera off.
+            previous = self.voice_off
             self.voice_off = False
-            self._gate()
+            try:
+                self._gate()
+            except Exception:
+                self.voice_off = previous
+                raise
+            self.store.save_switch('voice_off', False)
             self.state = 'armed'
             return self.snapshot()
 

@@ -250,3 +250,44 @@ def test_restart_epoch_invalidates_indicator_lease(setup_broker):
     a, _, _, _ = setup_broker()
     b, _, _, _ = setup_broker()
     assert a.privacy_generation != b.privacy_generation
+
+
+def test_indicator_needs_wall_credential_and_wall_cannot_capture(setup_broker):
+    broker, _, _, _ = setup_broker()
+    brain, wall = 'synthetic-brain-bearer', 'synthetic-wall-bearer'
+    with pytest.raises(ValueError):
+        CameraApplication(broker, brain, object(), brain)
+    app = CameraApplication(broker, brain, object(), wall)
+    ack = json.dumps({'request_id': str(uuid4()), 'indicator_lease_id': str(uuid4()), 'privacy_generation': 1, 'state': 'capturing'}).encode()
+    assert app.request('POST', '/v1/camera/indicator', ack, peer='127.0.0.1', authorization='Bearer ' + brain)[0] == 403
+    for path in ('/v1/camera/capture', '/v1/camera/on', '/v1/vision/analyze', '/v1/camera/guest'):
+        body = json.dumps({'request_id': str(uuid4())}).encode()
+        assert app.request('POST', path, body, peer='127.0.0.1', authorization='Bearer ' + wall)[0] == 403
+    assert app.request('GET', '/v1/camera/state', b'', peer='127.0.0.1', authorization='Bearer ' + wall)[0] == 200
+
+
+def test_refused_on_keeps_voice_switch_off(setup_broker):
+    broker, backend, _, _ = setup_broker()
+    broker.off('voice')
+    broker.guest = True
+    with pytest.raises(CameraError):
+        broker.on()
+    assert broker.voice_off is True
+    broker.guest = False
+    broker.on()
+    assert broker.voice_off is False
+
+
+def test_privacy_switches_survive_restart(tmp_path):
+    from vision.store import MetadataStore
+    path = str(tmp_path / 'switches' / 'meta.sqlite')
+    store = MetadataStore(path, lambda: 1000.0)
+    assert store.load_switches() == (False, False)
+    store.save_switch('voice_off', True)
+    store.save_switch('guest', True)
+    store.close()
+    again = MetadataStore(path, lambda: 1000.0)
+    assert again.load_switches() == (True, True)
+    again.db.execute('DROP TABLE switches')
+    assert again.load_switches() == (True, True)
+    again.close()

@@ -20,8 +20,10 @@ class RemoteProvider:
             raise ValueError("invalid remote URL")
         if parsed.scheme == "http":
             address = ipaddress.ip_address(parsed.hostname)
-            if not (address.is_loopback or address in ipaddress.ip_network("100.64.0.0/10")):
-                raise ValueError("plain HTTP requires loopback or approved tailnet route")
+            # Plain HTTP only to loopback, i.e. the local end of an SSH tunnel to aiserver; a 100.x address is not proof
+            # the packets go through Tailscale, so the bearer token would cross the LAN in clear text.
+            if not address.is_loopback:
+                raise ValueError("plain HTTP requires loopback (SSH tunnel)")
         if parsed.path not in ("", "/"):
             raise ValueError("remote URL must be an origin")
         self.url, self.token = parsed, token
