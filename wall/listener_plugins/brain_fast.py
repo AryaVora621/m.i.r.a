@@ -88,6 +88,15 @@ class _Call:
                 pass
 
 
+def _error_code(resp):
+    """' malformed' from the brain's Error envelope, or '' when the body is not one."""
+    try:
+        code = json.loads(resp.read(4096) or b"{}").get("error", {}).get("code")
+    except (ValueError, AttributeError, OSError):
+        return ""
+    return f" {code}" if isinstance(code, str) and code.isidentifier() else ""
+
+
 class FastBrain:
     """The `brain-fast` service: ask() has the same signature as Hermes.ask and falls back to the `brain` service."""
 
@@ -168,7 +177,11 @@ class FastBrain:
         total = int((time.monotonic() - t0) * 1000)
         first = int((call.first_t - t0) * 1000) if call.first_t is not None else -1
         self.last_route = route
-        log(f"brain fast {route} first={first} total={total}")
+        reason = call.payload if route in ("error", "unreachable", "escalate") and isinstance(call.payload, str) else ""
+        # The reason (an HTTP status, an exception class, the brain's short error message) is what makes a failing
+        # turn diagnosable from the journal; on 2026-12-19 a bare "error" hid a 400 that refused every voice turn.
+        reason = " ".join(reason.split())[:80]
+        log(f"brain fast {route} first={first} total={total}" + (f" reason={reason}" if reason else ""))
 
     def _note_actions(self, call):
         actions = call.payload.get("actions")
@@ -215,7 +228,7 @@ class FastBrain:
             resp = conn.getresponse()
             call.resp = resp
             if resp.status != 200:
-                return call.finish("error", f"http {resp.status}")
+                return call.finish("error", f"http {resp.status}{_error_code(resp)}")
             call.sock.settimeout(max(self.deadline_s, self.first_wait_s) + READ_SLACK_S)
             self._read_events(call, resp, on_text)
         except BaseException as e:  # handed to the waiting ask() as an error; a thread must not die with it unseen

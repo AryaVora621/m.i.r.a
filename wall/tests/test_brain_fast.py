@@ -214,6 +214,16 @@ def test_http_error_falls_back(brain, token, capsys):
     assert "brain fast error" in capsys.readouterr().err
 
 
+def test_a_failed_turn_logs_its_reason(brain, token, capsys):
+    fb, _ = fast(brain(status=500).url, token)
+    fb.ask("hello", 180, 1.0)
+    assert "reason=http 500" in capsys.readouterr().err
+    srv = brain([("meta", {"conversation": "c1"}), ("error", {"message": "over\nloaded"})])
+    fb, _ = fast(srv.url, token)
+    fb.ask("hello", 180, 1.0)
+    assert "reason=over loaded" in capsys.readouterr().err
+
+
 def test_a_wrong_token_falls_back(brain, tmp_path):
     bad = tmp_path / "bad"
     bad.write_text("nope")
