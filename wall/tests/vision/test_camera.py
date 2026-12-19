@@ -291,3 +291,13 @@ def test_privacy_switches_survive_restart(tmp_path):
     again.db.execute('DROP TABLE switches')
     assert again.load_switches() == (True, True)
     again.close()
+
+
+def test_failed_switch_save_blocks_next_start(setup_broker):
+    broker, _, _, _ = setup_broker()
+    def boom(*_):
+        raise RuntimeError('disk full')
+    broker.store.save_switch = boom
+    broker.off('voice')
+    assert broker.voice_off is True and broker.snapshot()['persist_failed'] is True
+    assert broker.store.load_switches() == (True, True)

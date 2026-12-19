@@ -1,6 +1,7 @@
 """Single-frame owner. Privacy invalidation never waits for capture or inference."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import RLock, Event
+import logging
 import time
 from uuid import uuid4
 from .models import CameraError, utc, uuid_field, strict
@@ -40,6 +41,7 @@ class CameraBroker:
         # New random epoch fences stale wall leases and frame references after restart.
         self.privacy_generation = uuid4().int >> 80
         self.voice_off, self.guest = self.store.load_switches()
+        self.persist_failed = False
         self.state, self.capture_state = 'off', 'idle'
         self.frame, self.selection = None, None
         self.cancel = Event()
@@ -86,7 +88,8 @@ class CameraBroker:
                     'privacy_generation': self.privacy_generation, 'mode': self.cfg.capture_mode,
                     'cloud_enabled': self.cfg.cloud_enabled, 'capture_state': self.capture_state,
                     'generation': self.frame['generation'] if self.frame else None,
-                    'frames_remaining': int(self.frame is not None)}
+                    'frames_remaining': int(self.frame is not None),
+                    'persist_failed': self.persist_failed}
 
     def _invalidate(self, reason):
         self.privacy_generation += 1
@@ -129,7 +132,13 @@ class CameraBroker:
         try:
             self.store.save_switch(name, value)
         except Exception:
-            pass
+            logging.getLogger('mira.camera').error('privacy switch %s not saved; next start will be blocked', name)
+            self.persist_failed = True
+            if value:
+                try:
+                    self.store.mark_switch_failure()
+                except OSError:
+                    logging.getLogger('mira.camera').error('privacy failsafe marker not written')
 
     def on(self):
         with self.lock:

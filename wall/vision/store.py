@@ -10,6 +10,8 @@ from .models import CameraError
 class MetadataStore:
     def __init__(self, path, clock):
         self.clock, self.lock = clock, RLock()
+        # Written when a privacy switch could not be saved; its presence makes the next start come up blocked.
+        self.failsafe = None if path == ':memory:' else Path(path).parent / 'privacy-switch-failed'
         if path != ':memory:':
             p = Path(path)
             p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -59,6 +61,8 @@ class MetadataStore:
     def load_switches(self):
         # Privacy switches survive restarts so "camera off" and guest mode cannot be undone by a crash.
         # An unreadable store blocks capture; a fresh install (no rows) starts with both switches clear.
+        if self.failsafe is not None and self.failsafe.exists():
+            return True, True
         try:
             with self.lock:
                 rows = dict(self.db.execute('SELECT name, value FROM switches').fetchall())
@@ -72,6 +76,11 @@ class MetadataStore:
         with self.lock, self.db:
             self.db.execute('INSERT INTO switches VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
                             (name, int(bool(value))))
+
+    def mark_switch_failure(self):
+        if self.failsafe is not None:
+            fd = os.open(self.failsafe, os.O_CREAT | os.O_WRONLY, 0o600)
+            os.close(fd)
 
     def close(self):
         self.db.close()
