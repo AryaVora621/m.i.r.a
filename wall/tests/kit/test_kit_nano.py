@@ -17,8 +17,12 @@ from mirakit import cli as CLI  # noqa: E402
 from mirakit import deploy as D  # noqa: E402
 from mirakit import unitgen as U  # noqa: E402
 
-from test_kit_deploy import FakeRemote, GitStub, repo_tree  # noqa: E402
+from test_kit_deploy import FakeRemote, GitStub, repo_tree as base_repo_tree  # noqa: E402
 from test_kit_unitgen import QuietRunner  # noqa: E402
+
+def repo_tree():
+    return {**base_repo_tree(), "wall/speech_plugins/tts_streaming.py": b"streaming = 1\n"}
+
 
 NANO_TREE = {
     "wall/deploy/nano/mira-speech": (WALL / "deploy" / "nano" / "mira-speech").read_bytes(),
@@ -39,8 +43,12 @@ def test_nano_entries_reuse_the_two_flows_on_one_host():
     m = D.load_manifest(WALL)
     assert D.machine_kind("pi", m["pi"]) == "listener" and D.machine_kind("speech", m["speech"]) == "speech"
     assert D.machine_kind("nano", m["nano"]) == "listener" and D.machine_kind("speech_nano", m["speech_nano"]) == "speech"
-    # the listener on nano ships exactly what the Pi ships, so the Pi entry stays a valid rollback target
-    assert m["nano"]["files"] == m["pi"]["files"] and m["nano"]["root"] == m["pi"]["root"]
+    # Keep the Pi rollback file list intact; nano additionally carries usefulness dependencies.
+    assert m["nano"]["files"] == m["pi"]["files"] + [
+        "speech/providers", "speech_plugins/tts_streaming.py",
+        {"src": "../shared/usefulness", "dst": "shared/usefulness"},
+    ]
+    assert m["nano"]["root"] == m["pi"]["root"]
     assert m["nano"]["ssh"] == "mira" and m["nano"]["unit"] == "mira-listen"
     sp = m["speech_nano"]
     assert sp["ssh"] == "mira" and sp["root"] == "/home/mira/mira-speech" and sp["unit"] == "mira-speech"

@@ -1,0 +1,100 @@
+{
+  "files": [
+    {
+      "src": "brain/agent_view_client.py",
+      "dst": "wall/brain/agent_view_client.py"
+    },
+    {
+      "src": "brain/agent_view_tasks.py",
+      "dst": "wall/brain/agent_view_tasks.py"
+    },
+    {
+      "src": "brain/brain.py",
+      "dst": "wall/brain/brain.py"
+    },
+    {
+      "src": "brain/common.py",
+      "dst": "wall/brain/common.py"
+    },
+    {
+      "src": "brain/daycontext.py",
+      "dst": "wall/brain/daycontext.py"
+    },
+    {
+      "src": "brain/engine.py",
+      "dst": "wall/brain/engine.py"
+    },
+    {
+      "src": "brain/feed_context.py",
+      "dst": "wall/brain/feed_context.py"
+    },
+    {
+      "src": "brain/memory_ops.py",
+      "dst": "wall/brain/memory_ops.py"
+    },
+    {
+      "src": "brain/notes.py",
+      "dst": "wall/brain/notes.py"
+    },
+    {
+      "src": "brain/outfilter.py",
+      "dst": "wall/brain/outfilter.py"
+    },
+    {
+      "src": "brain/pool.py",
+      "dst": "wall/brain/pool.py"
+    },
+    {
+      "src": "brain/receipts.py",
+      "dst": "wall/brain/receipts.py"
+    },
+    {
+      "src": "brain/relay.py",
+      "dst": "wall/brain/relay.py"
+    },
+    {
+      "src": "brain/server.py",
+      "dst": "wall/brain/server.py"
+    },
+    {
+      "src": "brain/sessions.py",
+      "dst": "wall/brain/sessions.py"
+    },
+    {
+      "src": "brain/tasks.py",
+      "dst": "wall/brain/tasks.py"
+    },
+    {
+      "src": "brain/turn_contract.py",
+      "dst": "wall/brain/turn_contract.py"
+    },
+    {
+      "src": "brain/usefulness.py",
+      "dst": "wall/brain/usefulness.py"
+    },
+    {
+      "src": "brain/vision_client.py",
+      "dst": "wall/brain/vision_client.py"
+    },
+    {
+      "src": "brain/prompt.md",
+      "dst": "wall/brain/prompt.md"
+    },
+    {
+      "src": "MIRA_WALL_IDENTITY.md",
+      "dst": "wall/MIRA_WALL_IDENTITY.md"
+    },
+    {
+      "src": "../shared/usefulness",
+      "dst": "shared/usefulness"
+    },
+    {
+      "src": "vision/__init__.py",
+      "dst": "wall/vision/__init__.py"
+    },
+    {
+      "src": "vision/models.py",
+      "dst": "wall/vision/models.py"
+    }
+  ]
+}

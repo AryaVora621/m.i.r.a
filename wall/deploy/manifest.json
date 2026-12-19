@@ -1,6 +1,6 @@
 {
  "version": 1,
- "comment": "Files that `mira deploy` ships, per machine. A plain string is copied to the same relative path; {src, dst} maps a repo path under wall/ to a path inside the install dir. Directories are shipped recursively without __pycache__. A \"command\" entry names the stable `mira` link under the install user's HOME: on the Pi it follows the current release, on the mini it points at the flat install. Every file the CLI reads at run time must be listed. \"kind\" (listener or speech) picks the flow: listener entries are staged into releases and activated, speech entries are copied flat and never restarted; \"pi\" and \"speech\" predate the field. nano runs both on one host as user mira: \"nano\" is the listener (the \"pi\" entry stays for rollback) and \"speech_nano\" the speech server, whose CLI is ~/.local/bin/mira-speech because the listener owns ~/.local/bin/mira.",
+ "comment": "Files that `mira deploy` ships, per machine. A plain string is copied to the same relative path; {src, dst} maps a path relative to wall/ to a path inside the install dir; ../ may reach shared files within the repository root. Directories are shipped recursively without __pycache__. A \"command\" entry names the stable `mira` link under the install user's HOME: on the Pi it follows the current release, on the mini it points at the flat install. Every file the CLI reads at run time must be listed. \"kind\" (listener or speech) picks the flow: listener entries are staged into releases and activated, speech entries are copied flat and never restarted; \"pi\" and \"speech\" predate the field. nano runs both on one host as user mira: \"nano\" is the listener (the \"pi\" entry stays for rollback) and \"speech_nano\" the speech server, whose CLI is ~/.local/bin/mira-speech because the listener owns ~/.local/bin/mira.",
  "pi": {
   "ssh": "mira@pi",
   "root": "/home/mira/mira-listen",
@@ -36,7 +36,8 @@
   "startup_regex": "mira-listen up \\(",
   "wait_s": 30,
   "files": ["mira_launch.py", "mira_listen.py", "mira_listen_v1.py", "mira_shadow.py", "mirakit", "listener_plugins",
-   "bin/mira", "deploy/mira-listen.dropin.tmpl"],
+   "bin/mira", "deploy/mira-listen.dropin.tmpl", "speech/providers", "speech_plugins/tts_streaming.py",
+   {"src": "../shared/usefulness", "dst": "shared/usefulness"}],
   "command": {"link": ".local/bin/mira", "target": "current/bin/mira", "fallback": "bin/mira"}
  },
  "speech_nano": {
@@ -52,7 +53,8 @@
    {"src": "deploy/nano/mira-speech", "dst": "bin/mira-speech"},
    {"src": "deploy/mira-speech.dropin.tmpl", "dst": "deploy/mira-speech.dropin.tmpl"},
    "mirakit",
-   "speech_plugins"
+   "speech_plugins",
+   "speech/providers"
   ],
   "command": {"link": ".local/bin/mira-speech", "target": "bin/mira-speech"}
  }

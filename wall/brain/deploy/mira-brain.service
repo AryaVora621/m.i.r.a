@@ -18,7 +18,7 @@ Environment=PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin
 StateDirectory=mira-brain
 LogsDirectory=mira-brain
 WorkingDirectory=/var/lib/mira-brain
-ExecStart=/usr/bin/python3 -B /opt/mira-brain/brain/brain.py serve --config /home/agent/.config/mira-brain/config.json
+ExecStart=/usr/bin/python3 -B /opt/mira-brain/wall/brain/brain.py serve --config /home/agent/.config/mira-brain/config.json
 Restart=always
 RestartSec=10
 Nice=5

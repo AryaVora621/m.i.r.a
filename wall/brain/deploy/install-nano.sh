@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install mira-brain on nano (run as a sudo user, from a checkout's wall/ folder copied to the machine):
+# Install mira-brain on nano (run as a sudo user, from a checkout with both wall/ and shared/ copied to the machine):
 #   sh brain/deploy/install-nano.sh WALL_DIR
 # Copies the code to /opt/mira-brain (root-owned), the config to /home/agent/.config/mira-brain/config.json (only if
 # absent) and the three tokens by path, never printing them: the listener's brain.token (the service's own bearer;
@@ -8,9 +8,12 @@
 set -eu
 WALL="$1"
 CFG=/home/agent/.config/mira-brain
-sudo install -d -m 0755 -o root -g root /opt/mira-brain /opt/mira-brain/brain
-sudo install -m 0644 -o root -g root "$WALL"/brain/*.py "$WALL"/brain/prompt.md /opt/mira-brain/brain/
-sudo install -m 0644 -o root -g root "$WALL/MIRA_WALL_IDENTITY.md" /opt/mira-brain/MIRA_WALL_IDENTITY.md
+BUNDLE=$(mktemp)
+trap 'rm -f "$BUNDLE"' EXIT HUP INT TERM
+python3 "$WALL/brain/deploy/package.py" "$WALL" "$BUNDLE"
+sudo install -d -m 0755 -o root -g root /opt/mira-brain
+sudo tar -xf "$BUNDLE" -C /opt/mira-brain
+sudo chown -R root:root /opt/mira-brain/wall /opt/mira-brain/shared
 sudo install -d -m 0700 -o agent -g agent "$CFG"
 sudo test -e "$CFG/config.json" || sudo install -m 0600 -o agent -g agent "$WALL/brain/deploy/brain.nano.json" "$CFG/config.json"
 sudo install -m 0400 -o agent -g agent /home/mira/.config/mira/brain.token "$CFG/token"

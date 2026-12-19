@@ -135,14 +135,32 @@ def _skip(rel: str) -> bool:
     return any(p in SKIP_NAMES for p in parts) or rel.endswith(SKIP_SUFFIXES)
 
 
+def _repo_source(src: str, prefix: str = "wall/") -> str:
+    """Normalize a wall-relative source, refusing paths outside the repository."""
+    if posixpath.isabs(src):
+        raise DeployError(f"manifest source must be relative: {src}")
+    name = posixpath.normpath(posixpath.join(prefix, src))
+    if name == ".." or name.startswith("../") or posixpath.isabs(name):
+        raise DeployError(f"manifest source escapes repository: {src}")
+    return name
+
+
+def _inside_repo(path: Path, repo: Path) -> None:
+    if not path.resolve().is_relative_to(repo):
+        raise DeployError(f"manifest source escapes repository: {path}")
+
+
 def collect_from_tree(wall: Path, entries: Sequence[tuple[str, str]]) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
+    repo = wall.resolve().parent
     for src, dst in entries:
-        base = wall / src
+        base = repo / _repo_source(src)
+        _inside_repo(base, repo)
         if base.is_dir():
             for path in sorted(base.rglob("*")):
                 rel = path.relative_to(base).as_posix()
                 if path.is_file() and not _skip(rel) and not _skip(src):
+                    _inside_repo(path, repo)
                     files[posixpath.join(dst, rel)] = path.read_bytes()
         elif base.is_file():
             files[dst] = base.read_bytes()
@@ -153,15 +171,14 @@ def collect_from_tree(wall: Path, entries: Sequence[tuple[str, str]]) -> dict[st
 
 def collect_from_tar(data: bytes, entries: Sequence[tuple[str, str]], prefix: str = "wall/") -> dict[str, bytes]:
     files: dict[str, bytes] = {}
+    sources = [(_repo_source(src, prefix), dst) for src, dst in entries]
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for member in tar.getmembers():
             if not member.isfile():
                 continue
             name = member.name
-            if not name.startswith(prefix):
-                continue
-            rel = name[len(prefix):]
-            for src, dst in entries:
+            rel = name
+            for src, dst in sources:
                 if rel == src:
                     target = dst
                 elif rel.startswith(src.rstrip("/") + "/"):
@@ -248,7 +265,9 @@ class Deployer:
 
     def is_dirty(self) -> bool:
         res = self.local.run(["git", "-C", str(self.repo), "status", "--porcelain", "--untracked-files=no", "--",
-                              "wall"], mutating=False, check=True)
+                              "wall", *[_repo_source(src) for src, _ in self.entries
+                                         if not _repo_source(src).startswith("wall/")]],
+                             mutating=False, check=True)
         return bool(res.out.strip())
 
     def collect(self, allow_dirty: bool) -> tuple[str, dict[str, bytes]]:
@@ -257,9 +276,9 @@ class Deployer:
         if allow_dirty:
             return sha + "-dirty", collect_from_tree(self.wall, self.entries)
         if self.is_dirty():
-            raise DeployError("wall/ has uncommitted changes: commit first, or pass --allow-dirty for a working-tree "
+            raise DeployError("deployment sources have uncommitted changes: commit first, or pass --allow-dirty for a working-tree "
                               "release (named <sha>-dirty)")
-        paths = ["wall/" + src for src, _ in self.entries]
+        paths = [_repo_source(src) for src, _ in self.entries]
         res = self.local.run(["git", "-C", str(self.repo), "archive", "--format=tar", "HEAD", "--", *paths],
                              mutating=False, check=True)
         files = collect_from_tar(res.stdout, self.entries)

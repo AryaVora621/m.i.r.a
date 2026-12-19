@@ -90,6 +90,8 @@ def repo_tree() -> dict[str, bytes]:
         "wall/speech/server.py": b"server v2\n", "wall/speech/server_v1.py": b"server v1\n",
         "wall/speech_plugins/__init__.py": b"", "wall/speech_plugins/voices/k.json": b"{}\n",
         "wall/tests/test_x.py": b"never shipped\n",
+        "wall/speech/providers/base.py": b"provider = 1\n",
+        "shared/usefulness/contract.py": b"schema = 1\n",
     }
 
 
@@ -480,3 +482,55 @@ def test_deploy_module_has_no_dashes():
     bad = chr(0x2013), chr(0x2014)
     for path in (WALL / "mirakit" / "deploy.py", WALL / "deploy" / "manifest.json"):
         assert not any(c in path.read_text(encoding="utf-8") for c in bad)
+
+
+@pytest.mark.parametrize("src", ["../../outside", "/absolute", "../../../wall/file"])
+def test_collect_rejects_sources_outside_repo(tmp_path, src):
+    wall = tmp_path / "repo/wall"
+    wall.mkdir(parents=True)
+    with pytest.raises(D.DeployError, match="relative|escapes"):
+        D.collect_from_tree(wall, [(src, "payload")])
+    with pytest.raises(D.DeployError, match="relative|escapes"):
+        D.collect_from_tar(D.build_tar({}), [(src, "payload")])
+
+
+def test_collect_rejects_external_source_symlinks(tmp_path):
+    wall = tmp_path / "repo/wall"
+    wall.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"not a repository file")
+    (wall / "link").symlink_to(outside)
+    with pytest.raises(D.DeployError, match="escapes"):
+        D.collect_from_tree(wall, [("link", "payload")])
+    directory = wall / "nested"
+    directory.mkdir()
+    (directory / "link").symlink_to(outside)
+    with pytest.raises(D.DeployError, match="escapes"):
+        D.collect_from_tree(wall, [("nested", "payload")])
+
+
+def test_shared_sources_match_tree_archive_and_clean_deployer(tmp_path):
+    wall = tmp_path / "repo/wall"
+    wall.mkdir(parents=True)
+    shared = wall.parent / "shared/usefulness"
+    shared.mkdir(parents=True)
+    (shared / "contract.py").write_bytes(b"schema = 1\n")
+    (wall / "entry.py").write_bytes(b"entry = 1\n")
+    entries = [("entry.py", "entry.py"), ("../shared/usefulness", "shared/usefulness")]
+    tree = {"wall/entry.py": b"entry = 1\n", "shared/usefulness/contract.py": b"schema = 1\n"}
+    expected = {"entry.py": b"entry = 1\n", "shared/usefulness/contract.py": b"schema = 1\n"}
+    assert D.collect_from_tree(wall, entries) == expected
+    assert D.collect_from_tar(D.build_tar(tree), entries) == expected
+    manifest = {"nano": {"kind": "listener", "root": str(tmp_path / "install"),
+                         "files": [{"src": src, "dst": dst} for src, dst in entries]}}
+    stub = GitStub(tree)
+    dep = D.Deployer("nano", wall, D.Runner(), local=stub, manifest=manifest)
+    assert dep.collect(False) == (SHA, expected)
+    archive = next(call for call in stub.calls if call[3] == "archive")
+    assert archive[archive.index("--") + 1:] == ["wall/entry.py", "shared/usefulness"]
+    status = next(call for call in stub.calls if call[3] == "status")
+    assert "shared/usefulness" in status
+    stub.dirty = True
+    with pytest.raises(D.DeployError, match="uncommitted"):
+        dep.collect(False)
+    assert dep.collect(True) == (SHA + "-dirty", expected)
