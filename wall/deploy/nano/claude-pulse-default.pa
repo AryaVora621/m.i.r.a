@@ -13,3 +13,10 @@ load-module module-native-protocol-unix socket=/run/mira-pulse/native auth-group
 .nofail
 set-default-sink alsa_output.platform-3510000.hda.hdmi-stereo
 .fail
+
+# 2026-12-19: plugging in the desk camera made its built-in mic the default and Mira listened through it.
+# This wall has fixed devices, so stop hotplugged devices from taking over, and pin Mira's mic (the JV603).
+.nofail
+unload-module module-switch-on-connect
+set-default-source alsa_input.usb-JOUNIVO_Co._Ltd._JOUNIVO_JV603_000000000000-00.mono-fallback
+.fail
