@@ -17,6 +17,8 @@ class UsefulnessRuntime:
         self.enabled = config.get("enabled", False) is True
         self.attention, self.results, self.camera = attention, results, camera
         self.guest, self.privacy_generation = True, None
+        # Highest generation Agent OS ever pushed; a lower or repeated-after-failure push can never roll consent back.
+        self._max_generation = -1
         self.context, self.cancel, self.source = None, None, "voice"
         self.indicator_ready = lambda state, generation: None
         self.readback = lambda selected: False
@@ -29,10 +31,26 @@ class UsefulnessRuntime:
                 self.timers = TimerStore(Path(config["timers"]["path"]).expanduser())
 
     def refresh_privacy(self):
-        # Only an authenticated push grants a generation. Inbox polling cannot grant consent.
-        return self.privacy_generation is not None and not self.guest
+        # Only an authenticated push grants a generation. The poll below may only REVOKE: wall in guest mode, or
+        # Agent OS unreachable, means no private authority for this check.
+        if self.privacy_generation is None or self.guest:
+            return False
+        quick = getattr(self, 'privacy_probe', None)
+        if quick is None:
+            return True
+        try:
+            mode = quick.call("GET", "/api/attention/inbox").get("mode", {})
+        except Exception:
+            return False
+        if mode.get("guest") is not False:
+            self.apply_privacy(True, max(self.privacy_generation, mode.get("privacy_generation") or 0))
+            return False
+        return True
 
     def apply_privacy(self, guest, generation):
+        if type(generation) is not int or generation < self._max_generation:
+            raise ValueError("stale privacy generation")
+        self._max_generation = generation
         self.guest, self.privacy_generation = guest, generation
         self.context = None
         if self.loop.conversation:
@@ -50,7 +68,7 @@ class UsefulnessRuntime:
                 self.camera.call('POST', '/v1/camera/guest',
                     {'request_id': str(uuid4()), 'enabled': guest})
             except Exception:
-                # Broker delivery failure must never grant local camera/memory authority.
+                # Broker delivery failure must never grant local camera/memory authority; the high-water mark stays.
                 self.guest, self.privacy_generation = True, None
                 raise
 
@@ -125,6 +143,9 @@ class RuntimePlugin(PluginBase):
                 return LocalJSON(values["origin"], str(Path(values["token_file"]).expanduser()))
             self.runtime = UsefulnessRuntime(config, loop, attention=transport("attention"),
                 results=ResultReporter(transport("results")), camera=transport("camera"))
+            # Short-timeout probe used only to revoke consent before a turn; it never grants it.
+            self.runtime.privacy_probe = LocalJSON(config["attention"]["origin"],
+                str(Path(config["attention"]["token_file"]).expanduser()), timeout=0.3)
             from .attention_bridge import AttentionBridge, BridgeStore
             self.runtime.bridge = AttentionBridge(self.runtime, BridgeStore(config['attention'].get(
                 'outbox_path', '~/.local/state/mira-attention/outbox.sqlite3')))

@@ -611,8 +611,17 @@ class Listener:
 
     def _attention_room(self):
         return dict(physical_mute=getattr(self.mute, 'state', None) != 'live',
+            # The listener has no software mute of its own (mute is the physical switch above), so False is the real
+            # value; a pending owner confirmation in the conversation blocks nudges.
             muted=getattr(self, 'software_muted', False), active_turn=self._turn is not None,
-            confirmation=False, music=True)
+            confirmation=self._pending_confirmation(), music=True)
+
+    def _pending_confirmation(self):
+        conversation = getattr(getattr(self, '_lc', None), 'conversation', None)
+        try:
+            return conversation is not None and conversation.snapshot().get('pending_confirmation') is not None
+        except Exception:
+            return True
 
     def _attention_boundary(self):
         runtime = self.core.service('usefulness', None)

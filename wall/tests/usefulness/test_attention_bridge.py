@@ -123,3 +123,25 @@ def test_no_capture_without_indicator():
     with pytest.raises(CameraError):
         VisionClient(Broker(), lambda *args: None).observe('Describe', turn_id=uid(), generation=1)
     assert calls == ['/v1/camera/state']
+
+
+def test_privacy_generation_never_rolls_back_and_poll_only_revokes():
+    from listener_plugins.usefulness_runtime import UsefulnessRuntime
+    class Loop:
+        conversation = None
+        def configure_usefulness(self, **kw): pass
+    class Probe:
+        def __init__(self, mode=None, fail=False): self.mode, self.fail = mode, fail
+        def call(self, method, path, body=None):
+            if self.fail: raise OSError("down")
+            return {"mode": self.mode}
+    rt = UsefulnessRuntime({"enabled": True}, Loop())
+    rt.apply_privacy(False, 5)
+    with pytest.raises(ValueError):
+        rt.apply_privacy(False, 4)
+    rt.privacy_probe = Probe(fail=True)
+    assert rt.refresh_privacy() is False and rt.guest is False
+    rt.privacy_probe = Probe({"guest": True, "privacy_generation": 6})
+    assert rt.refresh_privacy() is False and rt.guest is True and rt.privacy_generation == 6
+    rt.privacy_probe = Probe({"guest": False, "privacy_generation": 7})
+    assert rt.refresh_privacy() is False and rt.guest is True
