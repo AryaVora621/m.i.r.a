@@ -49,6 +49,17 @@ def test_validation_and_event_order(rig):
     assert not validate('Result', {k: v for k, v in result.items() if k not in ('turn_id', 'generation')})
 
 
+def test_listener_privacy_fields_accepted(rig):
+    # The listener's runtime sends guest and privacy_generation on every turn; the brain once refused them all.
+    r = rig()
+    for generation in (None, 0, 7):
+        status, events = post(r, 'hello', context(guest=False, privacy_generation=generation))
+        assert status == 200 and events[-1][0] == 'done'
+    for bad in (-1, True, '3'):
+        status, data = post(r, 'hello', context(guest=False, privacy_generation=bad))
+        assert status == 400 and not validate('Error', data)
+
+
 def test_remember_forget_and_guest(rig, tmp_path):
     r = enabled(rig, tmp_path, memory={'writes_enabled': True})
     ctx = context()

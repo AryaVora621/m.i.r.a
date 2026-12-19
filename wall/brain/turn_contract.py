@@ -11,12 +11,17 @@ from shared.usefulness.v1.contract import validate
 
 
 def context_errors(context):
-    # Guest is a transport privacy extension, not a stored Context field.
+    # Guest and privacy_generation are transport privacy extensions the listener adds to every turn, not stored
+    # Context fields; rejecting them as unknown keys made every voice turn fail (2026-12-19).
     if not isinstance(context, dict):
         return ['context must be an object']
     core = dict(context)
     guest = core.pop('guest', False)
-    return (['guest must be boolean'] if type(guest) is not bool else []) + validate('Context', core)
+    generation = core.pop('privacy_generation', None)
+    errors = ['guest must be boolean'] if type(guest) is not bool else []
+    if generation is not None and (type(generation) is not int or generation < 0):
+        errors.append('privacy_generation must be a non-negative integer or null')
+    return errors + validate('Context', core)
 
 
 def error_envelope(code='malformed', message='Invalid turn context', request_id=None):
