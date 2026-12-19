@@ -16,6 +16,10 @@ class MemoryCoordinator:
     """
     def __init__(self, receipts, *, notes_index=None, writer=None, invalidate=None,
                  writes_enabled=True, scopes=('personal',)):
+        # The notes index hides files by vault-relative path, so a vault writer must say which path a fact lives at;
+        # without that, a forgotten fact written to the vault would stay retrievable.
+        if writer is not None and not callable(getattr(writer, 'note_rel', None)):
+            raise ValueError('memory writer must provide note_rel(fact)')
         self.receipts, self.writer, self.index = receipts, writer, notes_index
         self.facts = FactStore(receipts.store)
         self.invalidate = invalidate or (lambda: None)
@@ -28,7 +32,10 @@ class MemoryCoordinator:
         receipts.adapters['forget'] = ActionAdapter(self._delete, self._read_deleted, False)
         if self.index:
             for fact in self.facts.hidden():
-                self.index.invalidate(fact['note_ref'], tombstone=True)
+                self.index.invalidate(self._index_key(fact), tombstone=True)
+
+    def _index_key(self, fact):
+        return self.writer.note_rel(fact) if self.writer is not None else fact['note_ref']
 
     def set_guest(self, guest):
         with self.lock:
@@ -98,7 +105,7 @@ class MemoryCoordinator:
             # Privacy takes effect even if the durable writer is offline.
             self.facts.tombstone(fact_id)
             if self.index:
-                self.index.invalidate(fact['note_ref'], tombstone=True)
+                self.index.invalidate(self._index_key(fact), tombstone=True)
             self.invalidate()
             self.last_fact = None
             return self.receipts.execute(r['receipt_id'])

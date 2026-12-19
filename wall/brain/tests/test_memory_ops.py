@@ -75,6 +75,8 @@ def test_writer_offline_tombstone_and_index_invalidation(tmp_path):
             return self.facts.get(fact_id)
         def delete(self, fact, revision):
             raise TimeoutError()
+        def note_rel(self, fact):
+            return 'Memories/' + fact['fact_id'] + '.md'
     index = NotesIndex(str(tmp_path / 'vault'))
     store, memory, calls = setup(tmp_path, writer=Writer(), notes_index=index)
     assert memory.remember(uid(), 'Synthetic fact')['state'] == 'verified'
@@ -82,7 +84,8 @@ def test_writer_offline_tombstone_and_index_invalidation(tmp_path):
     generation = index.generation
     r = memory.forget(uid(), fact['fact_id'])
     assert r['state'] == 'unknown' and memory.retrieve('personal') == []
-    assert index.generation > generation and fact['note_ref'] in index.hidden_notes
+    # The index hides the vault file the writer used, not the internal memory: reference.
+    assert index.generation > generation and 'Memories/' + fact['fact_id'] + '.md' in index.hidden_notes
     assert store.reconcile(r['receipt_id'])['state'] == 'unknown'
     assert memory.facts.get(fact['fact_id']) is None
     memory.writer.facts.clear()
@@ -106,7 +109,20 @@ def test_failed_writer_does_not_expose_unverified_fact(tmp_path):
             raise TimeoutError()
         def read(self, fact_id):
             return None
+        def note_rel(self, fact):
+            return 'Memories/' + fact['fact_id'] + '.md'
     store, memory, calls = setup(tmp_path, writer=Offline())
     assert memory.remember(uid(), 'Unverified fact')['state'] == 'unknown'
     assert memory.retrieve('personal') == []
     store.close()
+
+
+def test_vault_writer_must_map_facts_to_note_paths():
+    import pytest as _pytest
+    from memory_ops import MemoryCoordinator
+    class NoPath:
+        def save(self, fact): pass
+        def read(self, fact_id): return None
+        def delete(self, fact, revision): pass
+    with _pytest.raises(ValueError):
+        MemoryCoordinator(object(), writer=NoPath())
