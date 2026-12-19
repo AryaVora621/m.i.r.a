@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from common import ConfigError, read_secret, validate_bind
 from engine import ClientGone
+from turn_contract import context_errors, error_envelope
 
 MAX_BODY = 64 * 1024
 MAX_TEXT = 4000
@@ -114,6 +115,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("conversation")
         except (ValueError, KeyError, TypeError):
             return self._json(400, {"error": "bad request"})
+        context = body.get("context")
+        if "context" in body and context_errors(context):
+            return self._json(400, error_envelope())
+        source = body.get("source", "unknown")
+        if context is not None and source not in ("voice", "nudge", "proactive", "unknown"):
+            return self._json(400, error_envelope(message="Invalid turn source"))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -130,7 +137,11 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 raise ClientGone()
 
-        self.server.engine.run_turn(text.strip(), conv, emit, lambda: peer_closed(sock))
+        if context is None:
+            self.server.engine.run_turn(text.strip(), conv, emit, lambda: peer_closed(sock))
+        else:
+            self.server.engine.run_turn(text.strip(), conv, emit, lambda: peer_closed(sock),
+                                        context=context, source=source)
 
 
 def make_servers(cfg, engine):

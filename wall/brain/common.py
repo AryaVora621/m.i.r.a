@@ -48,6 +48,9 @@ DEFAULTS = {
     "pending_send_ttl_s": 60.0,
     "conversation_ttl_s": 1800.0,
     "send_ack_text": "",
+    "usefulness_config_file": "",
+    "camera_token_file": "",
+    "agent_view_token_file": "",
     "log_file": "~/Library/Logs/mira-brain/brain.log",
 }
 
@@ -108,6 +111,9 @@ def load_config(path=None, overrides=None):
         cfg.update(overrides)
     for k in PATH_KEYS:
         cfg[k] = expand_path(cfg[k])
+    for k in ('usefulness_config_file', 'camera_token_file', 'agent_view_token_file'):
+        if cfg.get(k):
+            cfg[k] = expand_path(cfg[k])
     if isinstance(cfg["bind"], str):
         cfg["bind"] = [cfg["bind"]]
     cfg["bind"] = [validate_bind(a) for a in cfg["bind"]]

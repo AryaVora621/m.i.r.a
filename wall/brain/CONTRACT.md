@@ -1,4 +1,17 @@
-# mira-brain contract (fixed by the orchestrator, 2026-11-14). Workers must not change it.
+# mira-brain contract (legacy 2026-11-14, additive usefulness 2026-12-19)
+
+## Optional versioned turns
+
+`POST /v1/turn` accepts optional `context`: the frozen shared v1 Context object (`schema: 1`). All required Context fields remain required. The transport accepts one privacy extension, `guest: boolean`, removed before shared validation. Guest defaults false; the authenticated listener must supply actual privacy state. `source` is a top-level field: `voice`, `nudge`, `proactive`, or `unknown` (default). Only `voice` with guest false is explicit owner authority. Never derive authority from model output. Invalid context returns HTTP 400 with shared Error envelope `{schema:1, request_id, error:{code,message,retryable}}`.
+
+Without context, existing event shapes and dispatch remain unchanged. With context, events carry `turn_id` and `generation`; stale context emits an error without dispatch. Order: meta, delta(s), receipt(s), optional task_status, result, done. Escalate/error remain terminal alternatives without result. Receipt and Result payloads use shared v1 shapes plus the two transport correlation fields (remove those before shared validation). `task_status` is `{schema:1,turn_id,generation,task:<TaskStore record>}`. No raw image bytes are accepted or returned.
+
+Brain configuration adds `usefulness_config_file` (empty disables optional capabilities), `camera_token_file`, `agent_view_token_file`. Secrets remain external paths. The usefulness file supplies memory/vision/agent_view feature switches. Agent View has `start_timeout_s:20`, `request_timeout_s:13`, `state_timeout_s:2`; timed-out starts reconcile via GET state and never resend. All master switches off preserve legacy dispatch; explicit versioned forget remains available to clear previously saved facts.
+
+Integrator hooks on `engine.usefulness`: `feed.update(snapshot)`, `indicator_ready(state, privacy_generation) -> acknowledged lease UUID`, `listener_idle() -> bool`, `presentation_ready() -> bool`. Indicator/presentation callbacks fail closed by default. The camera broker is fixed at loopback 127.0.0.1:8773. Brain receives observation text only. Agent View uses one dedicated asyncio loop. Memory is local FactStore with verified readback; external vault persistence is not claimed. Session sends use durable receipts and fresh target/question readback; boolean relay success means submitted, not delivered.
+
+Runtime acceptance remains blocked on listener privacy/provenance, actual wall indicator/grant hooks, cancellation during Agent View start, and hardware/resource gates. Unit tests do not establish runtime acceptance.
+
 
 Why: a voice turn through Hermes takes 7 s (trivial) to 27 s (tools) because Hermes spawns a new Claude CLI on the Pi
 for every model call. A warm `claude -p --input-format stream-json` process on the Mac mini measured first token

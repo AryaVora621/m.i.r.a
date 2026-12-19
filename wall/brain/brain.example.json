@@ -34,5 +34,8 @@
   "pending_send_ttl_s": 60,
   "conversation_ttl_s": 1800,
   "send_ack_text": "",
+  "usefulness_config_file": "",
+  "camera_token_file": "",
+  "agent_view_token_file": "",
   "log_file": "~/Library/Logs/mira-brain/brain.log"
 }

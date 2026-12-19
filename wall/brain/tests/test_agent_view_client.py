@@ -143,7 +143,7 @@ def fake(tmp_path):
     token.write_text(api.token)
     token.chmod(0o600)
     cfg = Config(str(token), str(tmp_path / "private" / "journal.sqlite"), enabled=True,
-                 base_url=f"http://127.0.0.1:{server.server_port}", request_timeout_s=.1)
+                 base_url=f"http://127.0.0.1:{server.server_port}", request_timeout_s=.1, start_timeout_s=.1)
     client = AgentViewClient(cfg)
     yield api, client
     api.release.set()

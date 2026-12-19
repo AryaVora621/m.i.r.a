@@ -49,6 +49,7 @@ class Config:
     enabled: bool = False
     base_url: str = "http://127.0.0.1:3456"
     request_timeout_s: float = 13
+    start_timeout_s: float = 20
     state_timeout_s: float = 2
     offline_retry_s: float = 60
     max_sessions: int = 1
@@ -63,7 +64,7 @@ class Config:
             raise ValueError("Agent View requires an administrator-configured numeric loopback URL")
         if type(self.enabled) is not bool or self.max_sessions != 1:
             raise ValueError("Invalid Agent View configuration")
-        for value in (self.request_timeout_s, self.state_timeout_s, self.offline_retry_s):
+        for value in (self.request_timeout_s, self.start_timeout_s, self.state_timeout_s, self.offline_retry_s):
             if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                 raise ValueError("Timeouts must be finite and positive")
 
@@ -270,7 +271,8 @@ class AgentViewClient:
             if operation == "start" and observed.fence is not None:
                 return self._record(failure(request_id, 409))
         try:
-            code, data = await asyncio.to_thread(self._http, operation, payload, self.config.request_timeout_s)
+            timeout = self.config.start_timeout_s if operation == "start" else self.config.request_timeout_s
+            code, data = await asyncio.to_thread(self._http, operation, payload, timeout)
         except (OSError, ValueError, UnicodeError):
             # A response may have been lost after dispatch. Never replay mutation.
             readback = await self.state(request_id=request_id)
