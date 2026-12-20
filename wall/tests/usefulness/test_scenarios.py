@@ -67,11 +67,12 @@ def test_remember_typed_result_and_stale_generation():
     assert not obj.deliver_event(context, "result", result)
 
 
-def test_guest_blocks_private_results_camera_and_marks_brain_context():
+def test_guest_blocks_private_results_and_camera_but_not_the_brain():
+    # Guest mode hides what the wall shows; the brain answers freely (owner 2026-12-20).
     obj, hooks = runtime(True)
     context = obj.begin_turn()
-    assert context["guest"] is True
-    assert obj.brain_kwargs()["context"]["guest"] is True
+    assert obj.guest is True and context["guest"] is False
+    assert obj.brain_kwargs()["context"]["guest"] is False
     assert "blocked" in obj.camera_dispatch("on")
     assert not any(path.endswith("/on") for _, path, _ in hooks.calls)
     assert not obj.results.event("result", load_fixture("Result.valid-001"), privacy_generation=4, guest=True)
@@ -270,8 +271,9 @@ def test_installed_bundle_shared_import_without_pythonpath(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_escalate_and_unreachable_hand_private_turns_to_hermes(monkeypatch):
+def test_escalate_and_unreachable_hand_the_turn_to_hermes_even_in_guest_mode(monkeypatch):
     # These two routes mean the fast brain never acted, so Hermes may answer; before 2026-12-20 they spoke fail_reply.
+    # Guest mode only hides what the wall shows (owner 2026-12-20), so it does not stop the handoff.
     class Hermes:
         def __init__(self):
             self.texts = []
@@ -281,16 +283,12 @@ def test_escalate_and_unreachable_hand_private_turns_to_hermes(monkeypatch):
             return "Hermes has it."
 
     for route in ("escalate", "unreachable"):
-        hermes = Hermes()
-        brain = FastBrain("http://127.0.0.1:1", "unused", lambda: hermes)
-        monkeypatch.setattr(brain, "_run", lambda call, *args, r=route: call.finish(r, ""))
-        private = dict(ConversationContext().begin_turn(), guest=False)
-        assert brain.ask("check the printer", 180, 0, context=private) == "Hermes has it."
-        assert hermes.texts and hermes.texts[0].endswith("check the printer")
-        for guest in (True, None):
-            hermes.texts.clear()
+        for guest in (False, True, None):
+            hermes = Hermes()
+            brain = FastBrain("http://127.0.0.1:1", "unused", lambda: hermes)
+            monkeypatch.setattr(brain, "_run", lambda call, *args, r=route: call.finish(r, ""))
             ctx = dict(ConversationContext().begin_turn(), guest=guest)
             if guest is None:
                 ctx.pop("guest")
-            assert brain.ask("check the printer", 180, 0, context=ctx) != "Hermes has it."
-            assert hermes.texts == []
+            assert brain.ask("check the printer", 180, 0, context=ctx) == "Hermes has it."
+            assert hermes.texts and hermes.texts[0].endswith("check the printer")

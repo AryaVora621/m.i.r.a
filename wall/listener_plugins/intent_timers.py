@@ -78,8 +78,6 @@ class TimerIntent:
             return "Timer set."
         rows = self.store.list_timers()
         if op == "list":
-            if self.guest():
-                return f"There are {len(rows)} active timers."
             return "; ".join(f"{r['label']}: {r['status']}" for r in rows) + "." if rows else "There are no active timers."
         label = intent.get("label")
         candidates = [r for r in rows if r["label"].casefold() == label.casefold()] if label else rows

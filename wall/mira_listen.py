@@ -697,7 +697,7 @@ class Listener:
             self._turn = t
             def play():
                 try:
-                    text = "Timer finished." if runtime.guest else timer["label"] + " finished."
+                    text = timer["label"] + " finished."  # spoken, so guest mode does not hide it (owner 2026-12-20)
                     self.rep.update("speaking", "", text)
                     self.say(text, t)
                 finally:

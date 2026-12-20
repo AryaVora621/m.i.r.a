@@ -88,7 +88,9 @@ class UsefulnessRuntime:
             raise ValueError("unknown turn source")
         self.refresh_privacy()
         self.cancel, self.source = cancel, source
-        self.context = dict(self.loop.begin_turn(), guest=self.guest, privacy_generation=self.privacy_generation)
+        # The brain always gets guest=False: the owner wants guest mode to hide only what the wall shows, and Mira to
+        # answer freely by voice either way (2026-12-20). self.guest still gates results, the camera and the screen.
+        self.context = dict(self.loop.begin_turn(), guest=False, privacy_generation=self.privacy_generation)
         return dict(self.context)
 
     def brain_kwargs(self):
