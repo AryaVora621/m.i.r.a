@@ -1,12 +1,67 @@
 # Desk camera calibration and integration
 
-Status: implementation is unit-tested only. No device opened, remote host contacted, real frame captured, or provider called in this work.
+Status (2026-12-20): switched ON on nano by owner decision of 2026-12-20. Requested and unsolicited looks may go to
+Claude vision (claude-haiku-5-5), at most 6 unsolicited uploads per hour, wall indicator required, no frame storage,
+guest mode blocks capture, "camera off" works before any LLM. The sections further down are the original design notes.
+
+## Live deployment on nano (2026-12-20)
+
+- Device: `/dev/v4l/by-id/usb-Sonix_Technology_Co.__Ltd._USB_2.0_Camera_SN0001-video-index0` (uvcvideo, card
+  "USB 2.0 Camera: USB Camera", serial SN0001, bus usb-3610000.usb-2.4.3). `-index1` is the metadata node: never used.
+  `/dev/video0` is not configured anywhere. The camera's USB microphone is untouched: Mira's default source stayed
+  `alsa_input.usb-JOUNIVO_Co._Ltd._JOUNIVO_JV603_000000000000-00.mono-fallback` before and after.
+- Advertised formats (`v4l2-ctl --list-formats-ext`, v4l-utils installed 2026-12-20): MJPG 1920x1080, 1280x720,
+  800x600, 640x480, 640x360, 320x240 at 30/20/15/10/5 fps; YUYV 1920x1080 @5, 1280x720 @10/5, smaller sizes up to 30.
+  Controls: brightness, contrast, saturation, hue, white_balance_automatic (on), gamma, gain, power_line_frequency
+  (60 Hz), white_balance_temperature (inactive while auto), sharpness, backlight_compensation, auto_exposure
+  (aperture priority), exposure_time_absolute (inactive), exposure_dynamic_framerate (on). No focus control: fixed focus.
+- Chosen mode: native MJPG 1280x720 (`capture_mode`). Measured: one in-memory capture 0.56-0.73 s; frame 0 is near
+  black (mean RGB 19,16,20), frames 1 on are exposed but pink (about 60,26,81, drifting as auto white balance settles).
+  So `warmup_s` is 0.25 (ffmpeg output-side seek, packets dropped in RAM, capped at 0.33 s = ten frames at 30 fps);
+  capture with warm-up takes about 0.95 s.
+- Broker: user unit `~/.config/systemd/user/mira-camera.service` (from `wall/deploy/nano/mira-camera.service`),
+  enabled, `Restart=on-failure`, listening on 127.0.0.1:8773 only. It runs a pinned copy, not the listener release
+  (the release has no `vision/`): `/home/mira/.local/share/mira-camera/app/current -> <commit>`, holding `vision/*.py`
+  and `brain/vision_client.py` from that mira commit. Venv `/home/mira/.local/share/mira-camera/venv` (Python 3.10,
+  Pillow 12.3.0, anthropic 2.23.0). Update: copy those files into a new `app/<sha>`, repoint `current`, restart the
+  unit, then restart mira-listen (next point).
+- Restart coupling: the broker forgets the wall privacy generation on restart and the listener re-sends it only when it
+  changes, so after restarting mira-camera also restart mira-listen; until then looks are refused (`privacy_unknown`).
+- Config: `vision` section of `/home/mira/.config/mira/usefulness.json` (listener `camera.enabled` true there too),
+  `consent_policy_version` `owner-2026-12-20-requested-and-unsolicited-6ph-indicator-required`, state
+  `/home/mira/.local/state/mira-camera/metadata.sqlite3` (quota, request ids and switches only). Credentials, paths only:
+  brain role `camera.token` (listener) with a copy at `/home/agent/.config/mira-brain/camera.token` (brain runs as
+  agent); wall role `camera-wall.token`, same value at `/opt/agent-os/data/wall_camera_token.txt` (Agent OS proxy);
+  `vision-anthropic.key`. The brain reads `/home/agent/.config/mira-brain/usefulness.json` (vision on, memory writes
+  off, agent view off) through `usefulness_config_file` and `camera_token_file` in its config.json. Agent OS
+  `wall_settings.json` has `camera.enabled` and `results.enabled` true.
+- Voice path: "camera off/on" is caught by the listener's intent.camera before any LLM. "What am I holding", "look at
+  this" and "check the print" go to the brain, which says "Let me look." at once (the listener hands a turn to Hermes
+  if no words come within 6 s; a look takes 4.6-6.9 s), then asks the broker for a lease, the wall shows "Camera
+  capturing" and acknowledges through the Agent OS proxy, the broker captures, the wall switches to "Sending one selected
+  frame" and acknowledges again, then one Haiku call. Earlier README text saying the broker did not expose leases is
+  stale: the wall role sees `pending_lease`, and the brain polls `/v1/camera/indicator/status/<lease>`.
+- Lease hold: freshness is checked at dispatch; while that capture or upload runs, the broker keeps the acknowledged
+  lease (and so the wall indicator) alive. Before 2026-12-20 the five-second lease could lapse mid-capture or mid-upload
+  and cancel a call whose bytes had already left.
+
+### Open items
+
+- `work_mat` is full frame and NOT calibrated: the whole desk view, including any screen or paper in it, can be sent.
+  The owner should measure and set the mat.
+- `colour_gains` are identity; the pink cast above is uncorrected.
+- `retention_verified` is true on the owner's decision of 2026-12-20; the provider's exact retention term for this
+  account was not checked.
+- The wall indicator sits over the clock digits in the top right of the glance layout (cosmetic).
+- The kiosk only picks up wall-settings file edits on reload or its 5-minute refetch; changes through the owner's
+  settings route are pushed at once.
+
 
 ## Known hardware and outstanding checks
 
 Owner measurements on 2026-12-19: Sonix USB id `0c46:636b`, video node `/dev/video0`, metadata node `/dev/video1`; one ffmpeg 1280x720 still works. It is overhead on the desk. These are supplied measurements, not results from this worker. Do not configure `/dev/video0`: enumerate the stable `/dev/v4l/by-id` video entry during an approved device preflight. Never select the metadata interface. The camera's USB microphone is prohibited; leave Mira's JOUNIVO JV603 microphone configuration untouched.
 
-During that later preflight, run `ls -l /dev/v4l/by-id`, then `v4l2-ctl --device "$APPROVED_BY_ID" --list-formats-ext` and `--list-ctrls` for the selected device only. Record the actual by-id string, advertised MJPG width/height, controls and firmware here. No presumed maximum resolution, autofocus, frame rate or focus distance. The capture backend uses only a video input, `-an`, one MJPG frame to stdout, and a two-second hard capture budget. It discards zero warm-up frames, within the allowed maximum of ten. If first frames are not usable, calibrate a bounded warm-up before deployment rather than extending capture without measurement.
+During that later preflight, run `ls -l /dev/v4l/by-id`, then `v4l2-ctl --device "$APPROVED_BY_ID" --list-formats-ext` and `--list-ctrls` for the selected device only. Record the actual by-id string, advertised MJPG width/height, controls and firmware here. No presumed maximum resolution, autofocus, frame rate or focus distance. The capture backend uses only a video input, `-an`, one MJPG frame to stdout, and a two-second hard capture budget. Warm-up is the measured `warmup_s` (0.25 s on nano, see above), within the allowed maximum of ten frames.
 
 ## Configuration
 
@@ -55,7 +110,7 @@ CameraObservation builder includes exact spec fields and additive `text,confiden
 
 ## Deployment and remaining limits
 
-Install Pillow, ffmpeg and an official Anthropic SDK compatible with the configured model in the approved service environment. No dependencies were installed here. Unit assumes `/home/mira/mira/wall/.venv`; verify actual path. Create state directory and provision credential files with owner-only permissions externally. The user unit does not set User=mira because it runs in mira's user manager. Verify user-namespace support for ProtectSystem/ProtectHome and device-group permissions on nano. Do not enable PrivateDevices, which would hide the selected camera. Device-specific udev permissions/cgroup allowlisting are a deployment gate; this unit alone is not a hardware access sandbox. A process lock prevents cooperating broker instances from opening the camera twice; an unrelated process with device access is outside that guarantee.
+Install Pillow, ffmpeg and an official Anthropic SDK compatible with the configured model in the approved service environment. On nano they live in the camera venv and pinned app directory described above. Create state directory and provision credential files with owner-only permissions externally. The user unit does not set User=mira because it runs in mira's user manager. Verify user-namespace support for ProtectSystem/ProtectHome and device-group permissions on nano. Do not enable PrivateDevices, which would hide the selected camera. Device-specific udev permissions/cgroup allowlisting are a deployment gate; this unit alone is not a hardware access sandbox. A process lock prevents cooperating broker instances from opening the camera twice; an unrelated process with device access is outside that guarantee.
 
 No frames are intentionally written to disk; buffers, JPEG codec and SDK can hold transient copies. Python cannot guarantee secure memory erasure, no swap, or reclaim bytes already transmitted. Assess swap, core dumps, tracing and provider retention before enabling. LimitCORE=0 and in-process RLIMIT_CORE are supplied. Disable SDK HTTP debug/body tracing in deployment. Resource planning envelope is 0.10-0.40 GiB transient CPU memory, no resident GPU model, not a measured nano peak. MemoryMax=400M is a service guard, not runtime acceptance. Test wall/voice contention and cancellation under real load later.
 

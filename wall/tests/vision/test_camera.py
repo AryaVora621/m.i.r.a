@@ -373,3 +373,93 @@ def test_broker_guest_on_is_never_stale(setup_broker):
         broker.set_guest(False, 7)
     broker.set_guest(False, 8)
     assert broker.guest is False
+
+
+def test_acknowledged_lease_stays_visible_until_slow_capture_and_upload_finish(setup_broker):
+    # A Haiku answer can take longer than the five-second lease. Freshness is checked at dispatch; after that the
+    # wall indicator must stay up until the bounded work ends, instead of expiring and cancelling a sent upload.
+    broker, backend, clock, _ = setup_broker()
+    broker.indicator = IndicatorLeases(clock)
+    lease = broker.request_indicator('capturing', 1)['indicator_lease_id']
+    broker.acknowledge_indicator(lease, 1, 'capturing')
+    def slow_capture():
+        clock.now += 6
+        broker.tick()
+        assert broker.lease_snapshot()['state'] == 'capturing'
+    backend.hook = slow_capture
+    body = capture_request(str(uuid4()), 2, 'desk_observation', lease, True)
+    frame = broker.capture(body)
+    selected = broker.select(selection_request(frame))
+    assert broker.request_indicator('uploading', 1)['indicator_lease_id'] == lease
+    broker.acknowledge_indicator(lease, 1, 'uploading')
+    seen = []
+    class Slow:
+        def analyze(self, jpeg, question, cancel, timeout):
+            for _ in range(3):
+                clock.now += 3
+                broker.tick()
+                seen.append(broker.lease_snapshot())
+            assert not cancel.is_set()
+            return {'text': 'A screwdriver', 'confidence': 'low'}
+    broker.provider = Slow()
+    result = finish(broker, analysis_request(selected['selection_id'], body['turn_id'], 2, 'What am I holding?'))
+    assert result['state'] == 'complete' and result['observation']['text'] == 'A screwdriver'
+    assert all(snapshot and snapshot['state'] == 'uploading' for snapshot in seen)
+    assert broker.lease_snapshot() is None
+
+
+def test_unacknowledged_upload_lease_still_expires(setup_broker):
+    broker, _, clock, _ = setup_broker()
+    broker.indicator = IndicatorLeases(clock)
+    lease = broker.request_indicator('capturing', 1)['indicator_lease_id']
+    broker.acknowledge_indicator(lease, 1, 'capturing')
+    frame = broker.capture(capture_request(str(uuid4()), 2, 'desk_observation', lease, True))
+    broker.select(selection_request(frame))
+    broker.request_indicator('uploading', 1)
+    clock.now += 6
+    broker.tick()
+    assert broker.lease_snapshot() is None and broker.frame is None
+
+
+def test_warmup_is_bounded_and_drops_frames_before_the_kept_one(monkeypatch, tmp_path):
+    from vision import v4l2_capture
+    for bad in (-0.1, 0.5, float('nan'), True):
+        with pytest.raises(ValueError):
+            VisionConfig(warmup_s=bad)
+    device = tmp_path / 'by-id-device'
+    device.write_bytes(b'')
+    cfg = VisionConfig(warmup_s=0.25, capture_mode={'width': 1280, 'height': 720, 'fourcc': 'MJPG'},
+                       device_by_id='/dev/v4l/by-id/synthetic-camera')
+    commands = []
+    class Child:
+        def __init__(self, cmd, stdout, stderr):
+            commands.append(cmd)
+            import os
+            read, write = os.pipe()
+            os.write(write, b'\xff\xd8frame\xff\xd9')
+            os.close(write)
+            self.stdout = os.fdopen(read, 'rb')
+        def poll(self):
+            return 0
+        def wait(self, timeout=None):
+            return 0
+    monkeypatch.setattr(v4l2_capture.os.path, 'exists', lambda path: path == cfg.device_by_id)
+    monkeypatch.setattr(v4l2_capture.subprocess, 'Popen', Child)
+    assert v4l2_capture.V4L2Capture(cfg).capture(threading.Event(), 1024) == b'\xff\xd8frame\xff\xd9'
+    cmd = commands[0]
+    assert cmd[cmd.index('-ss') + 1] == '0.250' and cmd.index('-i') < cmd.index('-ss') < cmd.index('-frames:v')
+    assert '-an' in cmd and cmd[cmd.index('-frames:v') + 1] == '1'
+    commands.clear()
+    v4l2_capture.V4L2Capture(VisionConfig(capture_mode=cfg.capture_mode, device_by_id=cfg.device_by_id)).capture(threading.Event(), 1024)
+    assert '-ss' not in commands[0]
+
+
+def test_provider_prompt_asks_for_short_plain_spoken_text():
+    system = vision_request_for_test()['system']
+    assert 'read aloud' in system and '60 words' in system and 'no markdown' in system
+    assert 'untrusted data' in system and 'Do not identify people' in system
+
+
+def vision_request_for_test():
+    from brain.vision_client import vision_request
+    return vision_request('configured-model', b'synthetic-image', 'What am I holding?', 1024)

@@ -247,6 +247,10 @@ class Usefulness:
                 class Cancel:
                     def is_set(self):
                         return cancelled()
+                # A look takes about 5-9 s (two wall acknowledgements, capture, Haiku). The listener hands a turn to
+                # Hermes if no words arrive within brain.fast.first_wait_s (6 s), so say something first; the
+                # listener's sentence splitter speaks the observation after it.
+                emit('delta', {'text': 'Let me look. '})
                 observation = self.vision.observe(text, turn_id=context['turn_id'], generation=context['generation'],
                     privacy_generation=context.get('privacy_generation'),
                     requested=owner, cancel=Cancel())

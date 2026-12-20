@@ -26,7 +26,11 @@ class V4L2Capture:
         mode = self.cfg.capture_mode
         cmd = ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'v4l2',
                '-input_format', 'mjpeg', '-video_size', f"{mode['width']}x{mode['height']}",
-               '-i', self.cfg.device_by_id, '-an', '-frames:v', '1', '-c:v', 'copy', '-f', 'image2pipe', 'pipe:1']
+               '-i', self.cfg.device_by_id, '-an']
+        if self.cfg.warmup_s:
+            # Output-side seek drops the warm-up packets without decoding; MJPG frames are all key frames.
+            cmd += ['-ss', f'{self.cfg.warmup_s:.3f}']
+        cmd += ['-frames:v', '1', '-c:v', 'copy', '-f', 'image2pipe', 'pipe:1']
         with self.lock:
             if cancel.is_set():
                 raise CameraError('cancelled')

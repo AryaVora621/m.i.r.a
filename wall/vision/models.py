@@ -54,6 +54,9 @@ class VisionConfig:
     state_file: str = ''
     colour_gains: tuple = (1.0, 1.0, 1.0)
     work_mat: tuple = (0.0, 0.0, 1.0, 1.0)
+    # Seconds of stream dropped in RAM before the kept frame. Measured on the nano Sonix 2026-12-20: frame 0 is
+    # near black (mean RGB about 19), frame 1 on is exposed. Capped at 0.33 s, at most ten frames at 30 fps.
+    warmup_s: float = 0.0
 
     @classmethod
     def from_dict(cls, values):
@@ -69,6 +72,8 @@ class VisionConfig:
             raise ValueError('guest capture prohibited; max_inflight must be one')
         if not 0 < self.frame_ttl_s <= 60 or not math.isfinite(self.frame_ttl_s):
             raise ValueError('invalid frame TTL')
+        if type(self.warmup_s) not in (int, float) or not math.isfinite(self.warmup_s) or not 0 <= self.warmup_s <= 0.33:
+            raise ValueError('invalid warm-up')
         for key, upper in (('max_frame_bytes', 8388608), ('max_upload_bytes', 4194304), ('unsolicited_uploads_per_hour', 60)):
             v = getattr(self, key)
             if type(v) is not int or not 0 <= v <= upper or (key != 'unsolicited_uploads_per_hour' and v == 0):

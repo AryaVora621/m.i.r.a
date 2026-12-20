@@ -42,6 +42,8 @@ class CameraBroker:
         self.privacy_generation = None
         self.frame_epoch = uuid4().int >> 80
         self.pending_lease = None
+        # (lease_id, indicator state) of the capture or upload in flight, whose dispatch passed the indicator check.
+        self.active_lease = None
         self.voice_off, self.guest = self.store.load_switches()
         self.persist_failed = False
         self.state, self.capture_state = 'off', 'idle'
@@ -58,7 +60,18 @@ class CameraBroker:
             if state in ('capturing', 'uploading'):
                 raise CameraError('indicator_unavailable', 503)
 
+    def _hold_lease(self):
+        # Freshness is checked once, at dispatch. After that the lease, and so the wall indicator, stays up until the
+        # bounded capture (2 s) or upload (15 s) ends; letting it lapse mid-flight cancelled a Haiku call whose bytes
+        # had already left and hid the indicator while the frame was still being sent. Off, guest and revoke still
+        # clear the lease at once.
+        pending = self.pending_lease
+        if self.active and pending and self.active_lease == (pending['lease_id'], pending['state']):
+            pending['deadline'] = self.monotonic() + 5
+            pending['expires_at'] = utc(self.clock() + 5)
+
     def _expire(self):
+        self._hold_lease()
         if self.pending_lease and self.pending_lease['deadline'] <= self.monotonic():
             self._invalidate('expiry')
         if self.frame and self.monotonic() >= self.frame['deadline']:
@@ -172,6 +185,7 @@ class CameraBroker:
 
     def lease_snapshot(self):
         with self.lock:
+            self._hold_lease()
             pending = self.pending_lease
             if not pending or pending['deadline'] <= self.monotonic():
                 return None
@@ -250,6 +264,7 @@ class CameraBroker:
             self.state = 'capturing'
             try:
                 self._show('capturing', body['indicator_lease_id'])
+                self.active_lease = (body['indicator_lease_id'], 'capturing')
             except Exception:
                 self.active, self.state = False, 'off'
                 self._show('idle')
@@ -279,7 +294,7 @@ class CameraBroker:
             raise
         finally:
             with self.lock:
-                self.active = False
+                self.active, self.active_lease = False, None
 
     def get_frame(self, ref, privacy_generation):
         with self.lock:
@@ -339,6 +354,7 @@ class CameraBroker:
                 frame, selection = dict(self.frame), dict(self.selection)
                 data = crop(frame.pop('data'), selection['transform']['rect'], selection['transform']['rotation'], self.cfg)
                 self._show('uploading', self.frame['indicator_lease_id'])
+                self.active_lease = (self.frame['indicator_lease_id'], 'uploading')
                 self._gate(pg)
                 self.store.reserve(frame['requested'], self.cfg.unsolicited_uploads_per_hour)
                 self.state = 'analyzing'
@@ -365,7 +381,7 @@ class CameraBroker:
         finally:
             data = None
             with self.lock:
-                self.active = False
+                self.active, self.active_lease = False, None
                 if pg == self.privacy_generation and epoch == self.frame_epoch:
                     self.frame = self.selection = None
                     self.state = 'off'
