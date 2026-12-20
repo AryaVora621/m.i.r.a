@@ -90,3 +90,21 @@ def test_reporter_hides_words_in_guest_mode(tmp_path):
     assert [i["state"] for i in items] == ["speaking", "idle", "speaking"]
     assert all(i["heard"] == "" and i["reply"] == "" for i in items)
     s.stop()
+
+
+def test_reporter_hides_queued_words_when_guest_starts_before_the_post(tmp_path):
+    from listener_plugins.reporter_agentos import VoiceReporter
+    import json
+    s = FakeServer()
+    s.routes[("POST", "/h")] = lambda b, h: (200, b"{}", "application/json")
+    (tmp_path / "t").write_text("tok")
+    rep = VoiceReporter(s.url + "/h", str(tmp_path / "t"), error_hold=0.0)
+    guest = [False]
+    rep.hide_text = lambda: guest[0]
+    rep.update("idle")
+    rep.update("speaking", "calendar", "Dentist at four.")  # queued behind the 0.5 s state gap
+    guest[0] = True
+    rep.close()
+    items = [json.loads(c["body"]) for c in s.calls]
+    assert items[-1]["state"] == "speaking" and items[-1]["reply"] == "" and items[-1]["heard"] == ""
+    s.stop()

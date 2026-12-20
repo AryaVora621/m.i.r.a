@@ -109,11 +109,7 @@ class VoiceReporter:
     def update(self, state, heard="", reply="", fast=False, wake=False):
         """`fast` skips the state gap before this post: a caption that follows the voice is due now, and the page's
         own cue limit (five a second) already protects Agent OS. `wake` marks the first post after the wake word."""
-        try:
-            hidden = self.hide_text()
-        except Exception:  # an unknown privacy state is guest: hide rather than show
-            hidden = True
-        if hidden:
+        if self._hidden():
             heard, reply = "", ""
         key = (state, heard, reply)
         with self.cv:
@@ -167,6 +163,12 @@ class VoiceReporter:
                     return repeat, True
                 self.cv.wait(timeout=max(due, 0.05))
 
+    def _hidden(self):
+        try:
+            return bool(self.hide_text())
+        except Exception:  # an unknown privacy state is guest: hide rather than show
+            return True
+
     def _run(self):
         last_sent = 0.0  # last STATE post: the 2 per second limit and the error hold are about states
         last_level_at = 0.0
@@ -182,6 +184,8 @@ class VoiceReporter:
                 if wait > 0 and not (fast and hold_until <= time.monotonic()):
                     time.sleep(wait)
             item["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            if self._hidden():  # checked again at send time: guest mode may have started after this was queued
+                item["heard"] = item["reply"] = ""
             self._post(item)
             now = time.monotonic()
             last_level_at = now
