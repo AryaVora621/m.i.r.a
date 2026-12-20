@@ -230,6 +230,11 @@ class Listener:
                 bridge.queue.duck = lambda: self._audio('duck') is not False
                 bridge.queue.restore = lambda token: self._audio('unduck')
 
+        try:
+            from listener_plugins.kev_shadow import attach; attach(self)
+        except Exception:
+            pass  # Shadow observation must never prevent a live listener from starting.
+
     # -- helpers
     def heard_texts(self):
         return [d for k, d in self.events if k == "heard"]

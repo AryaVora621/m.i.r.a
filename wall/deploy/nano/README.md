@@ -134,6 +134,25 @@ The wall's monolith draws a microphone and a voice-reactive waveform from two th
 brain.token, Agent OS's briefs and quick tokens), unit `brain/deploy/mira-brain.service` (system unit, `User=agent`, so
 it uses the Claude Code login Hermes already has; state and log in /var/lib/mira-brain and /var/log/mira-brain).
 
+## Kev shadow decisions (2026-12-20)
+
+`kev-shadow.service` is a separate system unit, user claude, loopback port 8009, Nice=10 and
+MemoryMax=2500M. It uses `/home/claude/kev-venv-t28` and the existing Kev checkout/model cache.
+Install only this unit with `sudo install -m 0644 kev-shadow.service /etc/systemd/system/`, then
+`sudo systemctl daemon-reload && sudo systemctl enable --now kev-shadow`. Its After directive names
+mira-speech as requested, but the speech unit is a user unit, so this is not cross-manager startup ordering.
+No live voice service needs a restart to install the model server.
+
+The optional `kev_shadow` listener plugin is off by default. After deploying the reviewed listener release,
+use `mira set kev_shadow.enabled=true` and the normal planned listener restart to attach it. Turn it off with
+`mira set kev_shadow.enabled=false` and the normal restart (restart-scoped plugin). It observes completed
+handle_clip calls, including silent and failed turns, and queues at most 20 observations. A daemon thread
+calls only loopback Kev while capture, STT, replies and reporter speaking/listening states are idle. An
+already-started request may overlap a new turn, so this is best-effort GPU isolation, not GPU preemption.
+Guesses never change the live answer. Logs contain local utterance text even in guest mode and stay in
+`/home/mira/.local/state/mira/kev-shadow.jsonl`, mode 0600, rotated at 5 MB with one `.1` backup.
+The standalone `mira_shadow.py` is unrelated: it counts microphone wake hits without transcribing turns.
+
 ## Rollback
 
 - Listener: `mira deploy nano --rollback` (or `--activate 013e27c405c7`, the Pi build); configs `*.bak-nano-20261214`.

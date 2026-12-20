@@ -5,6 +5,7 @@
   "unit_memory_max": "200M", "unit_cpu_quota": "40%", "unit_nice": 5, "unit_restart": "always", "unit_restart_sec": 3.0,
   "crash_window_s": 600, "crash_guard_after": 3, "crash_legacy_after": 4, "crash_guard_revert_s": 1800},
  "plugins": {
+  "kev_shadow": {"enabled": false, "config": {"url": "http://127.0.0.1:8009", "path": "/home/mira/.local/state/mira/kev-shadow.jsonl"}},
   "attention.queue": {"enabled": false, "config": {}},
   "intent.attention": {"enabled": false, "config": {}},
   "intent.camera": {"enabled": false, "config": {"priority": 200}},

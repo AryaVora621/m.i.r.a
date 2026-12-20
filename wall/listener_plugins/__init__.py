@@ -9,10 +9,10 @@ def specs() -> list[PluginSpec]:
                    intent_school, intent_screens, intent_time, intent_weather, loop_turns, mute_zero, persona_file,
                    playback_miraaudio, reporter_agentos, reporter_level, source_pipewire, source_wav, speech_link, stt_remote,
                    tts_remote, vad_silero, wake_kws, intent_attention, attention_queue, intent_timers,
-                   intent_camera, usefulness_runtime)
+                   intent_camera, usefulness_runtime, kev_shadow)
     return [m.SPEC for m in (
         loop_turns, source_pipewire, source_wav, mute_zero, agc_mic, wake_kws, vad_silero, speech_link, stt_remote,
         tts_remote, gate_wake, intent_music, intent_time, intent_weather, intent_school, intent_calendar, intent_printers,
         intent_screens, brain_hermes, brain_fast, persona_file, playback_miraaudio, reporter_agentos,
         reporter_level, control_http, intent_attention, attention_queue, intent_timers, intent_camera,
-        usefulness_runtime)]
+        usefulness_runtime, kev_shadow)]

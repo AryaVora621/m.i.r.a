@@ -1,0 +1,24 @@
+[Unit]
+Description=Kev 0.8B local shadow decisions (never live routing)
+After=mira-speech.service
+
+[Service]
+Type=simple
+User=claude
+WorkingDirectory=/home/claude
+Environment=HF_HOME=/home/claude/.cache/huggingface
+Environment=KEV_BACKEND=torch
+Environment=KEV_DTYPE=bf16
+Environment=KEV_FUSED=0
+Environment=KEV_CUDA_GRAPHS=0
+Environment=PYTHONUNBUFFERED=1
+Environment=LD_LIBRARY_PATH=/home/claude/kev-venv-t28/lib/python3.10/site-packages/nvidia/cusolver/lib:/home/claude/kev-venv-t28/lib/python3.10/site-packages/nvidia/cu12/lib:/usr/local/cuda-12.6/targets/aarch64-linux/lib
+ExecStart=/home/claude/kev-venv-t28/bin/python -m kev.serve --run jaredpalmer/kev-0.8b@v1.0 --host 127.0.0.1 --port 8009
+MemoryMax=2500M
+Nice=10
+Restart=on-failure
+RestartSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
