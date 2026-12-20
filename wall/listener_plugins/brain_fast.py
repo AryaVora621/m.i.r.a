@@ -36,6 +36,7 @@ SENTENCE_ENDS = (".", "!", "?")
 CONTEXT_CHARS = 1500       # the escalate event's context is cut to this here as well
 SCREEN_TEMPLATES = ("answer", "list")
 MAX_SCREEN_ACTIONS = 1
+GUEST_HANDOFF_REPLY = "That needs my full tools, and guest mode is on."
 
 
 def handoff_text(text, context):
@@ -135,7 +136,16 @@ class FastBrain:
             reply = str(call.payload.get("text") or "").strip()
             return reply or call.spoken.strip()
         if context is not None:
-            # Never repeat a possibly submitted mutation through a context-unaware brain.
+            # Never repeat a possibly submitted mutation through a context-unaware brain. Escalate is the brain's own
+            # handoff, sent before it acts, and unreachable never reached it, so Hermes may take those two. Until
+            # 2026-12-20 they ended in fail_reply too, so every question that needed tools was answered "I lost my
+            # train of thought". Only a turn known to be private goes to Hermes: it has the owner's tools and memory.
+            if not spoken and route in ("escalate", "unreachable"):
+                if context.get("guest") is not False:
+                    return GUEST_HANDOFF_REPLY
+                if route == "escalate":
+                    text = handoff_text(text, call.context)
+                return self.fallback().ask(text, session_ttl, now, cancel=cancel, on_text=on_text)
             return self._apology(call.spoken) if spoken else self.fail_reply
         if not spoken:
             fallback = self.fallback()

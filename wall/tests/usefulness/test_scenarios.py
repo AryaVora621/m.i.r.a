@@ -268,3 +268,29 @@ def test_installed_bundle_shared_import_without_pythonpath(tmp_path):
         "import mirakit; from shared.usefulness.v1.contract import validate; assert callable(validate)"],
         cwd=bundle / "wall", env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_escalate_and_unreachable_hand_private_turns_to_hermes(monkeypatch):
+    # These two routes mean the fast brain never acted, so Hermes may answer; before 2026-12-20 they spoke fail_reply.
+    class Hermes:
+        def __init__(self):
+            self.texts = []
+
+        def ask(self, text, *args, **kwargs):
+            self.texts.append(text)
+            return "Hermes has it."
+
+    for route in ("escalate", "unreachable"):
+        hermes = Hermes()
+        brain = FastBrain("http://127.0.0.1:1", "unused", lambda: hermes)
+        monkeypatch.setattr(brain, "_run", lambda call, *args, r=route: call.finish(r, ""))
+        private = dict(ConversationContext().begin_turn(), guest=False)
+        assert brain.ask("check the printer", 180, 0, context=private) == "Hermes has it."
+        assert hermes.texts and hermes.texts[0].endswith("check the printer")
+        for guest in (True, None):
+            hermes.texts.clear()
+            ctx = dict(ConversationContext().begin_turn(), guest=guest)
+            if guest is None:
+                ctx.pop("guest")
+            assert brain.ask("check the printer", 180, 0, context=ctx) != "Hermes has it."
+            assert hermes.texts == []
