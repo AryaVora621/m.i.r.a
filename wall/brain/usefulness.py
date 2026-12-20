@@ -15,6 +15,21 @@ from receipts import ActionAdapter, ReceiptStore, receipt_summary
 from tasks import TaskStore
 from turn_contract import result_payload, validate
 
+# Speech-to-text writes "what's", "whats" or "what is"; a look costs a cloud call and shows the indicator, so the
+# objects are named (desk, print) instead of matching any "what's on my ..." (calendar, list) or "look at my ...".
+_IS = r"(?:'s|\u2019s|s| is)"
+VISION_REQUEST = re.compile(
+    r"\b(?:what am i holding|what" + _IS + r" (?:this )?in my hands?"
+    r"|check (?:the|my) print|how" + _IS + r" (?:the|my) print(?: looking)?|how does (?:the|my) print look"
+    r"|look at (?:this|that|it|(?:my|the) (?:desk|print|table|bench|board))|take a look|have a look"
+    r"|what (?:do|can) you see|(?:can|do) you see (?:this|that|it|me|my desk|the desk|anything|what)"
+    r"|what" + _IS + r" (?:on|sitting on) (?:my|the) (?:desk|table|bench|workbench|work mat|mat)"
+    r"|what" + _IS + r" in front of (?:me|you|the camera)|describe (?:my|the) desk|describe what you see)\b")
+
+
+def is_vision_request(word):
+    return bool(VISION_REQUEST.search(word))
+
 
 class Usefulness:
     def __init__(self, engine):
@@ -199,7 +214,7 @@ class Usefulness:
         owner = self.local.source == 'voice' and not guest
         request_id = context['request_id']
         memory_command = word.startswith('remember ') or word in ('forget that', 'forget this conversation')
-        vision_command = any(phrase in word for phrase in ('what am i holding', 'check the print', 'look at this'))
+        vision_command = is_vision_request(word)
         agent_command = 'agent view' in word or word == 'show that again' or ('cad' in word and ('rotate' in word or 'highlight' in word))
         def say(reply, status='complete'):
             self.local.status = status
