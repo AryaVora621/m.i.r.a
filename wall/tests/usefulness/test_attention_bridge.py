@@ -189,6 +189,8 @@ def test_camera_delivery_failure_can_retry_same_privacy_generation():
     calls = []
     class Camera:
         def call(self, *args):
+            if args[0] == 'GET':
+                return {'privacy_generation': 9}
             calls.append(args)
             if len(calls) == 1:
                 raise RuntimeError('synthetic outage')
@@ -200,9 +202,42 @@ def test_camera_delivery_failure_can_retry_same_privacy_generation():
     assert runtime.guest and runtime.privacy_generation is None
     runtime.apply_privacy(False, 9)
     runtime.apply_privacy(False, 9)
+    # The repeat finds the broker already at generation 9, so it is not pushed again.
     assert len(calls) == 2
     assert calls[-1][2]['privacy_generation'] == 9
     assert runtime.guest is False and runtime.privacy_generation == 9
+
+
+def test_repeat_push_resyncs_a_restarted_camera_broker():
+    posts, broker = [], {'privacy_generation': 4, 'down': False}
+    class Camera:
+        def call(self, method, path, body=None):
+            if method == 'GET':
+                if broker['down']:
+                    raise ConnectionError('broker restarting')
+                return {'privacy_generation': broker['privacy_generation']}
+            posts.append(body)
+            broker['privacy_generation'] = body['privacy_generation']
+            return {}
+    cleared = []
+    runtime = UsefulnessRuntime({'enabled': False, 'camera': {'enabled': True}},
+        SimpleNamespace(conversation=SimpleNamespace(clear=lambda: cleared.append(1))), camera=Camera())
+    runtime.apply_privacy(False, 4)
+    assert len(posts) == 1
+    broker['privacy_generation'] = None  # broker restarted and forgot
+    runtime.apply_privacy(False, 4)
+    assert len(posts) == 2 and posts[-1] == {'request_id': posts[-1]['request_id'], 'enabled': False, 'privacy_generation': 4}
+    # A resync is not a privacy change: the conversation is not cleared again.
+    assert cleared == [1]
+    broker['down'] = True
+    runtime.apply_privacy(False, 4)
+    assert len(posts) == 2 and runtime.guest is False and runtime.privacy_generation == 4
+    broker['down'] = False
+    runtime.apply_privacy(True, 4)
+    assert posts[-1]['enabled'] is True and runtime.guest is True
+    broker['privacy_generation'] = None
+    runtime.apply_privacy(True, 4)
+    assert posts[-1]['enabled'] is True and len(posts) == 4
 
 
 def test_brain_cannot_substitute_callback_for_broker_ack():

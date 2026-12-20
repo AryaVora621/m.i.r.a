@@ -58,6 +58,9 @@ class UsefulnessRuntime:
             # Only lowering privacy is fenced: it needs a strictly newer generation than the last guest push.
             raise ValueError("stale privacy generation")
         if generation == self.privacy_generation and guest == self.guest:
+            # Agent OS repeats this push every 30 s. A restarted camera broker forgets the generation and refuses
+            # every look until it is told again, so a repeat is the moment to resync it (owner 2026-12-20).
+            self._resync_camera(guest, generation)
             return
         self._max_generation, self._pushed_guest = generation, guest
         self.guest, self.privacy_generation = guest, generation
@@ -73,13 +76,27 @@ class UsefulnessRuntime:
         if bridge:
             bridge.cancel_all()
         if self.camera and self.config.get('camera', {}).get('enabled') is True:
-            try:
-                self.camera.call('POST', '/v1/camera/guest',
-                    {'request_id': str(uuid4()), 'enabled': guest, 'privacy_generation': generation})
-            except Exception:
-                # Broker delivery failure must never grant local camera/memory authority; the high-water mark stays.
-                self.guest, self.privacy_generation = True, None
-                raise
+            self._push_camera(guest, generation)
+
+    def _push_camera(self, guest, generation):
+        try:
+            self.camera.call('POST', '/v1/camera/guest',
+                {'request_id': str(uuid4()), 'enabled': guest, 'privacy_generation': generation})
+        except Exception:
+            # Broker delivery failure must never grant local camera/memory authority; the high-water mark stays.
+            self.guest, self.privacy_generation = True, None
+            raise
+
+    def _resync_camera(self, guest, generation):
+        if not self.camera or self.config.get('camera', {}).get('enabled') is not True:
+            return
+        try:
+            known = self.camera.call('GET', '/v1/camera/state').get('privacy_generation')
+        except Exception:
+            # A broker that is down cannot capture anyway; the next repeat push checks again.
+            return
+        if known != generation:
+            self._push_camera(guest, generation)
 
     def begin_turn(self, cancel=None, source="voice"):
         if not self.enabled:
