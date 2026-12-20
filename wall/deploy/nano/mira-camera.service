@@ -3,8 +3,8 @@ Description=Mira single-owner desk camera broker
 After=default.target
 # Runs a pinned copy of wall/vision + wall/brain/vision_client.py (the listener release does not ship them) from
 # its own venv (Pillow, anthropic). Install and update steps: wall/docs/desk-camera-calibration.md.
-# After any restart of this unit, restart mira-listen too: the broker forgets the wall privacy generation and only
-# a listener privacy push (sent on change) restores it; until then every look is refused as privacy_unknown.
+# The broker forgets the wall privacy generation on restart; the listener resends it on Agent OS's next 30 s repeat
+# push (mira bed60f9, measured 19 s on nano), so looks are refused as privacy_unknown only until then.
 
 [Service]
 Type=simple

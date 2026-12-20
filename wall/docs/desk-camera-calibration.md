@@ -24,9 +24,10 @@ guest mode blocks capture, "camera off" works before any LLM. The sections furth
   (the release has no `vision/`): `/home/mira/.local/share/mira-camera/app/current -> <commit>`, holding `vision/*.py`
   and `brain/vision_client.py` from that mira commit. Venv `/home/mira/.local/share/mira-camera/venv` (Python 3.10,
   Pillow 12.3.0, anthropic 2.23.0). Update: copy those files into a new `app/<sha>`, repoint `current`, restart the
-  unit, then restart mira-listen (next point).
-- Restart coupling: the broker forgets the wall privacy generation on restart and the listener re-sends it only when it
-  changes, so after restarting mira-camera also restart mira-listen; until then looks are refused (`privacy_unknown`).
+  unit (next point).
+- Restart coupling (fixed in bed60f9): the broker forgets the wall privacy generation on restart. On each 30 s repeat
+  push the listener reads `/v1/camera/state` and resends the generation if the broker lost it, so no listener restart
+  is needed; looks are refused (`privacy_unknown`) for at most about 30 s (19 s measured on nano, 2026-12-20).
 - Config: `vision` section of `/home/mira/.config/mira/usefulness.json` (listener `camera.enabled` true there too),
   `consent_policy_version` `owner-2026-12-20-requested-and-unsolicited-6ph-indicator-required`, state
   `/home/mira/.local/state/mira-camera/metadata.sqlite3` (quota, request ids and switches only). Credentials, paths only:
