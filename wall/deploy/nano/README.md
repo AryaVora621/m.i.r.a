@@ -195,6 +195,9 @@ usefulness scenario that grants privacy through a GET now fails intentionally:
 authenticated `/v1/privacy` push is required. W0 must migrate that fixture under
 its test ownership rather than restore polling consent.
 
+Update 2026-12-20: the lease path (brain request, wall ack through the Agent OS
+proxy, broker status) works on nano and the camera is live; see
+docs/desk-camera-calibration.md. The paragraph below is kept as history.
 The broker does not currently expose acknowledged leases in its state response.
 Brain rejects a missing lease before capture, but real wall acknowledgement binding
 is still blocked on that cross-service API. Never synthesize leases in the brain.
@@ -244,7 +247,8 @@ live rebuild/rebinding is not accepted. Runtime keys:
 - `camera.enabled`, `origin`, `token_file`: local controls use the brain-scoped
   broker credential path. `unsolicited_per_hour=6`, `indicator_required=true`
   pin broker policy for W0. Listener never opens a camera. The existing
-  `mira-camera.service` must remain inactive until indicator/privacy acceptance.
+  `mira-camera.service` was enabled on 2026-12-20 on the owner's decision; its
+  live setup and rollback are in docs/desk-camera-calibration.md.
 - `memory.writes_enabled=false`, `confirm_only_when_unclear=true` and
   `agent_view.enabled=false`: cross-service stage declarations, not brain config
   setters. W0 must apply matching brain config separately.

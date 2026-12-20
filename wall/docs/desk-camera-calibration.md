@@ -121,3 +121,28 @@ If "camera off" or guest mode could not be saved, the broker writes `privacy-swi
 reports `persist_failed: true` in `/v1/camera/state`. Every restart then comes up with the camera off and guest mode on.
 To clear it, fix the storage problem (usually a full disk), turn guest mode off from the wall settings, then say
 "camera on". A successful save removes the marker.
+
+## Rollback (live nano deployment, 2026-12-20)
+
+Do it in this order so the listener never talks to a missing broker:
+
+1. As mira (`export XDG_RUNTIME_DIR=/run/user/1001`):
+   `~/.local/bin/mira set intent.camera.enabled=false --reason "camera rollback"`, then
+   `cp -p ~/.config/mira/usefulness.json.bak-camera-20261220 ~/.config/mira/usefulness.json` (camera.enabled false,
+   no vision section), then `systemctl --user restart mira-listen`.
+2. `systemctl --user disable --now mira-camera` (as mira). Optionally remove
+   `~/.config/systemd/user/mira-camera.service`, run `systemctl --user daemon-reload`, and delete
+   `~/.local/share/mira-camera`.
+3. Brain (claude, sudo -n):
+   - `cp -p /home/agent/.config/mira-brain/config.json.bak-camera-20261220 /home/agent/.config/mira-brain/config.json`
+   - `cp -p /opt/mira-brain/wall/brain/usefulness.py.bak-camera-20261220 /opt/mira-brain/wall/brain/usefulness.py`
+     (same for `vision_client.py`)
+   - `systemctl restart mira-brain`
+4. Agent OS: do NOT copy back `wall_settings.json.bak-camera-20261220`. It holds `privacy_generation` 0, and the live
+   value is 2; the listener rejects lowering privacy at an older generation and would stay in guest mode. Instead, edit
+   the live file and set only `camera.enabled` (and, if wanted, `results.enabled`) to false. Then restart agent-os and
+   reload the kiosk.
+5. Listener release: unchanged. The previous and current release is `b7a2a7e46e90`
+   (`cd wall && python3 -m mirakit.cli deploy nano --activate b7a2a7e46e90` would be a no-op).
+6. Optional credential cleanup: `camera-wall.token`, `/opt/agent-os/data/wall_camera_token.txt`,
+   `/home/agent/.config/mira-brain/camera.token`. Keep `results.token`: removing it brings the RuntimeError back.
