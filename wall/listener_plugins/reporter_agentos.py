@@ -48,6 +48,9 @@ class VoiceReporter:
         self.MIN_GAP, self.LEVEL_GAP, self.LEVEL_STEP = min_gap, level_gap, level_step
         self.post_timeout_s, self.close_wait_s = post_timeout_s, close_wait_s
         self.voice_fields = voice_fields
+        # True while guest mode is on (set by usefulness.runtime): the wall then shows the state but no words, since
+        # guest mode hides only what the wall shows and Mira still speaks freely (owner 2026-12-20).
+        self.hide_text = lambda: False
         self.speak_ms = None  # the reply audio's best known length while the state is `speaking`
         self._wake_next = False  # mark_wake(): the next post is the first after the wake word
         self.on_state = []  # observers called with (state, wake) on every update, outside the lock (reporter.level)
@@ -106,6 +109,12 @@ class VoiceReporter:
     def update(self, state, heard="", reply="", fast=False, wake=False):
         """`fast` skips the state gap before this post: a caption that follows the voice is due now, and the page's
         own cue limit (five a second) already protects Agent OS. `wake` marks the first post after the wake word."""
+        try:
+            hidden = self.hide_text()
+        except Exception:  # an unknown privacy state is guest: hide rather than show
+            hidden = True
+        if hidden:
+            heard, reply = "", ""
         key = (state, heard, reply)
         with self.cv:
             wake, self._wake_next = wake or self._wake_next, False

@@ -170,6 +170,9 @@ class RuntimePlugin(PluginBase):
                 'outbox_path', '~/.local/state/mira-attention/outbox.sqlite3')))
             self.runtime.bridge.start_outbox(self.runtime.attention.post_status)
             self.ctx.effect(self.runtime.close, "usefulness runtime")
+            reporter = self.ctx.get("reporter", None)
+            if reporter is not None and hasattr(reporter, "hide_text"):
+                reporter.hide_text = lambda: self.runtime.guest
             for intent in self.ctx.all("intent"):
                 name = getattr(intent, "name", "")
                 if name == "intent.timers":

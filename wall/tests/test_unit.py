@@ -66,3 +66,27 @@ def test_reporter_rate_order_and_coalescing(tmp_path):
 ])
 def test_has_wake(text, ok):
     assert ml.has_wake(text) is ok
+
+
+def test_reporter_hides_words_in_guest_mode(tmp_path):
+    # Guest mode hides what the wall shows, not what Mira says (owner 2026-12-20): state posts, words do not.
+    from listener_plugins.reporter_agentos import VoiceReporter
+    import json
+    s = FakeServer()
+    s.routes[("POST", "/h")] = lambda b, h: (200, b"{}", "application/json")
+    (tmp_path / "t").write_text("tok")
+    rep = VoiceReporter(s.url + "/h", str(tmp_path / "t"), error_hold=0.0)
+    guest = [True]
+    rep.hide_text = lambda: guest[0]
+    rep.update("speaking", "what's on my calendar", "Dentist at four.")
+    rep.update("idle")
+
+    def boom():
+        raise RuntimeError("privacy unknown")
+    rep.hide_text = boom
+    rep.update("speaking", "timers", "Laundry: running.")
+    rep.close()
+    items = [json.loads(c["body"]) for c in s.calls]
+    assert [i["state"] for i in items] == ["speaking", "idle", "speaking"]
+    assert all(i["heard"] == "" and i["reply"] == "" for i in items)
+    s.stop()
