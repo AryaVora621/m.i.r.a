@@ -1,0 +1,19 @@
+[Unit]
+Description=Official Soloist Spotify Connect player for Wall
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=/opt/soloist/soloist-prepare
+ExecStart=/usr/bin/docker run --rm --name soloist --network host --user 993:29 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --memory 384m --pids-limit 96 -v /opt/soloist/bin:/s:ro -v /run/mira-pulse:/run/mira-pulse:ro -v /var/lib/soloist:/data -v /var/cache/soloist:/cache -e PULSE_SERVER=unix:/run/mira-pulse/native -e "PULSE_PROP=application.name=mpv-spotify-wall media.role=music" -e PULSE_PROP_application.name=mpv-spotify-wall -e PULSE_PROP_stream.description=mpv-spotify-wall soloist-runtime /s/soloist -n Wall -D /data -C /cache -z 500 -i 60 -w 127.0.0.1:4540
+ExecStop=-/usr/bin/docker stop -t 15 soloist
+Restart=on-failure
+RestartSec=30
+TimeoutStartSec=infinity
+TimeoutStopSec=25
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

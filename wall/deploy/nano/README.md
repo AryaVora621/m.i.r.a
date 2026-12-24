@@ -153,6 +153,56 @@ Guesses never change the live answer. Logs contain local utterance text even in 
 `/home/mira/.local/state/mira/kev-shadow.jsonl`, mode 0600, rotated at 5 MB with one `.1` backup.
 The standalone `mira_shadow.py` is unrelated: it counts microphone wake hits without transcribing turns.
 
+## Restarts by voice and the music watchdog (2026-12-24)
+
+"Mira, restart the music" or "Mira, reboot" used to reach Hermes, which asked an interactive `clarify` question no
+voice turn can answer and timed out. Now three pieces handle it:
+
+- `mira-restart` (this folder), installed root-owned at `/usr/local/sbin/mira-restart`. `mira-restart TARGET
+  [--confirm] [--delay N]` and `mira-restart --list`. Targets come from a fixed table, nothing runs through a shell:
+  music (soloist + spotify-nowplaying, and press play again if it was playing or stalled), airplay, wall
+  (glance-kiosk), agentos, brain, hermes, voice (mira-speech then mira-listen), all (voice last), server
+  (`systemctl reboot`, refused with exit 4 unless `--confirm`). User units run as `runuser -u USER -- env
+  XDG_RUNTIME_DIR=/run/user/UID systemctl --user restart UNIT`. `--delay N` (1 to 30) re-runs it from a transient
+  `systemd-run --on-active` timer (AccuracySec=1s) and returns at once, so the caller can speak before it is restarted. Without it every
+  unit must report active within 20 s and stay active 3 s. One JSON line out; exit 0 ok, 2 usage, 3 a unit failed,
+  4 needs confirm. Every run is in syslog: `journalctl -t mira-restart`.
+- Listener intent `intent.system` (priority 110, on by default): restart phrases run `sudo -n mira-restart TARGET
+  --delay 6` (3 for music and AirPlay) and say "Restarting ..."; "reboot" asks "Reboot the whole server? Say yes to
+  confirm." and only a yes within 25 s reboots. Cancel words drop the question. Hermes gets the same table as the wall
+  MCP tool `restart_service` (agentic-os `pi/wall-mcp/server.py`, delay 8, server needs confirm=true).
+- `spotify-wall/`: the live `/opt/spotify-wall/spotify_nowplaying.py` now also reports `player.stalled` and
+  `player.stalled_s` (raw status buffering at speed 0, device active, 20 s without a new track or position change).
+  `music_watchdog.py` (`music-watchdog.service`, root) reads 4534/status every 5 s and runs `mira-restart music` on a
+  stall; 120 s cooldown, at most 4 restarts an hour, then it logs once and waits. An API that does not answer is not
+  a stall.
+
+Install (needs the owner's go-ahead). Copy the repo files to nano first (paths below are relative to a checkout of
+mira and agentic-os there). mira and agent already have passwordless sudo, so the sudoers drop-in is optional: it only
+keeps restarts working if that blanket rule is ever narrowed.
+
+```bash
+sudo install -o root -g root -m 0755 wall/deploy/nano/mira-restart /usr/local/sbin/mira-restart
+sudo /usr/local/sbin/mira-restart --list
+# optional: echo 'mira,agent ALL=(root) NOPASSWD: /usr/local/sbin/mira-restart' | sudo tee /etc/sudoers.d/mira-restart
+# optional: sudo chmod 0440 /etc/sudoers.d/mira-restart && sudo visudo -cf /etc/sudoers.d/mira-restart
+sudo cp -p /opt/spotify-wall/spotify_nowplaying.py /opt/spotify-wall/spotify_nowplaying.py.bak-20261224
+sudo install -o root -g root -m 0644 wall/deploy/nano/spotify-wall/spotify_nowplaying.py wall/deploy/nano/spotify-wall/music_watchdog.py /opt/spotify-wall/
+sudo systemctl restart spotify-nowplaying && curl -s 127.0.0.1:4534/status   # player.stalled is false
+sudo install -o root -g root -m 0644 wall/deploy/nano/spotify-wall/music-watchdog.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now music-watchdog && journalctl -u music-watchdog -n 5
+mira deploy nano   # ships listener_plugins/intent_system.py and the cancel hook in mira_listen.py
+mira status        # (as mira on nano) intent.system must be listed active: the live mira.json has no entry, so it is on by its default
+cp wall/MIRA_WALL_IDENTITY.md ~mira/mira-listen/   # the persona.file path
+sudo install -o root -g root -m 0644 agentic-os/pi/wall-mcp/server.py /opt/wall-mcp/server.py   # then a new Hermes session (or gateway restart) loads restart_service
+```
+
+Rollback: `sudo systemctl disable --now music-watchdog && sudo rm /etc/systemd/system/music-watchdog.service`;
+`sudo cp -p /opt/spotify-wall/spotify_nowplaying.py.bak-20261224 /opt/spotify-wall/spotify_nowplaying.py && sudo
+systemctl restart spotify-nowplaying`; `mira disable intent.system` (or `mira deploy nano --rollback`);
+`sudo rm /usr/local/sbin/mira-restart /etc/sudoers.d/mira-restart`. Without the helper the intent says "I could not
+restart that." and the Hermes tool returns an error.
+
 ## Rollback
 
 - Listener: `mira deploy nano --rollback` (or `--activate 013e27c405c7`, the Pi build); configs `*.bak-nano-20261214`.

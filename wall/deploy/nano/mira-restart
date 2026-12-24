@@ -1,0 +1,304 @@
+#!/usr/bin/python3
+"""mira-restart: restart a fixed set of nano services, or reboot nano, for Mira's voice and Hermes.
+
+Installed root-owned at /usr/local/sbin/mira-restart and run as root through `sudo -n`. Callers name a target from a
+fixed table; no unit name, user or command ever comes from the caller, and nothing runs through a shell.
+
+    mira-restart TARGET [--confirm] [--delay N]
+    mira-restart --list
+
+Prints one JSON line {"ok", "target", "units", "message"} and exits 0 ok, 2 usage, 3 a unit failed, 4 needs --confirm.
+Python 3.10, stdlib only.
+"""
+import json
+import os
+import pwd
+import subprocess
+import sys
+import time
+import urllib.request
+
+SELF = "/usr/local/sbin/mira-restart"
+SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+RUNUSER = "/usr/sbin/runuser"
+ENV = "/usr/bin/env"
+LOGGER = "/usr/bin/logger"
+MUSIC_URL = "http://127.0.0.1:4534"
+
+EXIT_OK, EXIT_USAGE, EXIT_FAILED, EXIT_CONFIRM = 0, 2, 3, 4
+DELAY_MIN, DELAY_MAX = 1, 30
+ACTIVE_TIMEOUT_S = 20      # a unit has this long to report active after its restart returns
+ACTIVE_SETTLE_S = 3        # and must then stay active this long, so a crash loop is not read as success
+POLL_S = 0.5
+# Soloist's stop alone may take 25 s (TimeoutStopSec) and its start pulls a container, so the restart job gets room.
+RESTART_TIMEOUT_S = 120
+CONNECT_WAIT_S = 25        # Soloist must log back in to Spotify before a play command can land
+HTTP_TIMEOUT_S = 3
+PLAY_TIMEOUT_S = 8
+
+# None means a system unit; a name means that account's systemd --user instance.
+TARGETS = {
+    "music": [(None, "soloist.service"), (None, "spotify-nowplaying.service")],
+    "airplay": [("claude", "glance-airplay.service")],
+    "wall": [("claude", "glance-kiosk.service")],
+    "agentos": [(None, "agent-os.service")],
+    "brain": [(None, "mira-brain.service")],
+    "hermes": [("agent", "hermes-gateway.service")],
+    # speech first: the listener waits for the speech server when it starts
+    "voice": [("mira", "mira-speech.service"), ("mira", "mira-listen.service")],
+}
+# voice last: when Mira asked for this she is among the things restarted
+ALL_ORDER = ("music", "airplay", "agentos", "wall", "brain", "hermes", "voice")
+LABELS = {"music": "the music player", "airplay": "AirPlay", "wall": "the wall", "agentos": "Agent OS",
+          "brain": "the brain", "hermes": "Hermes", "voice": "Mira", "all": "everything", "server": "the server"}
+VALID = tuple(TARGETS) + ("all", "server")
+
+USAGE = "usage: mira-restart TARGET [--confirm] [--delay N] | mira-restart --list; TARGET is one of " + ", ".join(VALID)
+
+
+class Deps:
+    """Everything that touches the machine, so tests can replace it."""
+
+    def __init__(self):
+        self.clock = time.monotonic
+        self.sleep = time.sleep
+        self.euid = os.geteuid
+        self.uid_of = lambda user: pwd.getpwnam(user).pw_uid
+        self.python = sys.executable or "/usr/bin/python3"
+
+    def run(self, argv, timeout):
+        """(returncode, stdout). A timeout is returncode None; a missing binary is 127."""
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, shell=False,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return None, ""
+        except OSError:
+            return 127, ""
+        return r.returncode, r.stdout
+
+    def http(self, method, path, body=None, timeout=HTTP_TIMEOUT_S):
+        """Parsed JSON from the loopback music API, or None on any failure."""
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(MUSIC_URL + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data is not None else {})
+        # no proxy may ever see a loopback call
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                if resp.status != 200:
+                    return None
+                return json.loads(resp.read(65536) or b"{}")
+        except Exception:
+            return None
+
+
+def systemctl_argv(owner, verb, unit, deps):
+    if owner is None:
+        return [SYSTEMCTL, verb, unit]
+    uid = deps.uid_of(owner)
+    return [RUNUSER, "-u", owner, "--", ENV, f"XDG_RUNTIME_DIR=/run/user/{uid}", SYSTEMCTL, "--user", verb, unit]
+
+
+def is_active(owner, unit, deps):
+    rc, out = deps.run(systemctl_argv(owner, "is-active", unit, deps), timeout=10)
+    return (out or "").strip() or ("unknown" if rc is None else "inactive")
+
+
+def wait_active(owner, unit, deps):
+    start, since = deps.clock(), None
+    while True:
+        now = deps.clock()
+        if is_active(owner, unit, deps) == "active":
+            since = now if since is None else since
+            if now - since >= ACTIVE_SETTLE_S:
+                return True
+        else:
+            since = None
+            if now - start >= ACTIVE_TIMEOUT_S:
+                return False
+        deps.sleep(POLL_S)
+
+
+def restart_unit(owner, unit, deps):
+    try:
+        argv = systemctl_argv(owner, "restart", unit, deps)
+    except KeyError:
+        return "failed"  # the account does not exist on this machine
+    rc, _ = deps.run(argv, timeout=RESTART_TIMEOUT_S)
+    if rc not in (0, None):
+        return "failed"  # refused or unknown unit: an old instance still being active proves nothing
+    # A timed-out restart job may still finish; the poll decides.
+    return "active" if wait_active(owner, unit, deps) else "failed"
+
+
+def player(deps):
+    st = deps.http("GET", "/status")
+    p = st.get("player") if isinstance(st, dict) else None
+    return p if isinstance(p, dict) else None
+
+
+def resume_music(deps):
+    """Wait for the player to be connected again, then press play. True only when the API accepted the play."""
+    start = deps.clock()
+    while deps.clock() - start < CONNECT_WAIT_S:
+        p = player(deps)
+        if p is not None and p.get("connected") is True:
+            # exactly {}: a non-empty play body means "play by name", which the API refuses
+            res = deps.http("POST", "/x/echo/play", {}, timeout=PLAY_TIMEOUT_S)
+            return isinstance(res, dict) and res.get("ok") is True
+        deps.sleep(1)
+    return False
+
+
+def restart_target(target, deps):
+    """{unit: state} for one table target, plus whether music came back playing (None when not asked)."""
+    units, resumed = {}, None
+    was_playing = False
+    if target == "music":
+        p = player(deps)
+        # A status that does not answer cannot say music was on, so music is not started.
+        was_playing = p is not None and (p.get("state") == "playing" or p.get("stalled") is True)
+    for owner, unit in TARGETS[target]:
+        units[unit] = restart_unit(owner, unit, deps)
+    if was_playing:
+        resumed = all(s == "active" for s in units.values()) and resume_music(deps)
+    return units, resumed
+
+
+def message_for(target, failed_targets, resumed):
+    if target == "all":
+        if not failed_targets:
+            return "Everything restarted."
+        names = [LABELS[t] for t in failed_targets]
+        tail = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        return f"Everything restarted except {tail}."
+    label = LABELS[target]
+    cap = label[0].upper() + label[1:]
+    if failed_targets:
+        return f"{cap} did not come back."
+    if resumed is True:
+        return f"{cap} restarted and the music is playing again."
+    if resumed is False:
+        return f"{cap} restarted, but the music did not resume."
+    return f"{cap} restarted."
+
+
+def schedule(target, confirm, delay, deps):
+    """Run this program again in `delay` seconds from a transient systemd timer, outside the caller's cgroup, so a
+    caller that is itself being restarted (the listener, Hermes) can finish speaking and is not killed mid-run."""
+    name = f"mira-restart-{target}-{int(time.time())}-{os.getpid()}"
+    # Timers default to AccuracySec=1min, which could hold "Restarting the music." up to a minute before anything happens.
+    argv = [SYSTEMD_RUN, "--collect", "--quiet", f"--unit={name}", f"--on-active={delay}s",
+            "--timer-property=AccuracySec=1s", deps.python, "-I", SELF, target] + (["--confirm"] if confirm else [])
+    rc, _ = deps.run(argv, timeout=10)
+    return rc == 0
+
+
+def parse(argv):
+    """(target, confirm, delay, list_only) or a usage error string."""
+    target, confirm, delay, list_only = None, False, None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--list":
+            list_only = True
+        elif a == "--confirm":
+            confirm = True
+        elif a == "--delay" or a.startswith("--delay="):
+            if a == "--delay":
+                i += 1
+                if i >= len(argv):
+                    return "--delay needs a number of seconds"
+                raw = argv[i]
+            else:
+                raw = a.split("=", 1)[1]
+            if not raw.isdigit() or not DELAY_MIN <= int(raw) <= DELAY_MAX:
+                return f"--delay must be a whole number from {DELAY_MIN} to {DELAY_MAX}"
+            delay = int(raw)
+        elif a.startswith("-") or target is not None:
+            return f"unexpected argument {a[:40]!r}"
+        else:
+            target = a
+        i += 1
+    if list_only:
+        if target is not None or confirm or delay is not None:
+            return "--list takes no other arguments"
+        return None, False, None, True
+    if target is None:
+        return "a target is required"
+    if target not in VALID:
+        return f"unknown target {target[:40]!r}"
+    return target, confirm, delay, False
+
+
+def log(deps, line):
+    # syslog is best effort: a missing logger must never change the outcome
+    deps.run([LOGGER, "-t", "mira-restart", "--", line], timeout=5)
+
+
+def emit(out, deps, result, code):
+    line = json.dumps(result, separators=(",", ":"))
+    out.write(line + "\n")
+    out.flush()
+    log(deps, line)
+    return code
+
+
+def main(argv, deps=None, out=None):
+    deps = deps or Deps()
+    out = out or sys.stdout
+    parsed = parse(argv)
+    if isinstance(parsed, str):
+        return emit(out, deps, {"ok": False, "target": None, "units": {}, "message": parsed + ". " + USAGE},
+                    EXIT_USAGE)
+    target, confirm, delay, list_only = parsed
+    if list_only:
+        table = {t: [u for _, u in TARGETS[t]] for t in TARGETS}
+        table["all"] = list(ALL_ORDER)
+        table["server"] = ["reboot"]
+        out.write(json.dumps({"ok": True, "targets": table}, separators=(",", ":")) + "\n")
+        return EXIT_OK
+    if target == "server" and not confirm:
+        return emit(out, deps, {"ok": False, "target": target, "units": {},
+                                "message": "Rebooting the server needs a confirmation."}, EXIT_CONFIRM)
+    if deps.euid() != 0:
+        return emit(out, deps, {"ok": False, "target": target, "units": {},
+                                "message": "mira-restart must run as root."}, EXIT_USAGE)
+    if delay is not None:
+        ok = schedule(target, confirm, delay, deps)
+        label = LABELS[target]
+        msg = (f"{label[0].upper() + label[1:]} will restart in {delay} seconds." if target != "server"
+               else f"The server will reboot in {delay} seconds.")
+        return emit(out, deps, {"ok": ok, "target": target, "units": {}, "scheduled": ok, "delay_s": delay,
+                                "message": msg if ok else "I could not schedule that restart."},
+                    EXIT_OK if ok else EXIT_FAILED)
+    log(deps, f"start target={target}")
+    if target == "server":
+        rc, _ = deps.run([SYSTEMCTL, "reboot"], timeout=30)
+        ok = rc == 0
+        return emit(out, deps, {"ok": ok, "target": target, "units": {},
+                                "message": "Rebooting the server now." if ok else "The reboot was refused."},
+                    EXIT_OK if ok else EXIT_FAILED)
+    units, failed, resumed = {}, [], None
+    for t in (ALL_ORDER if target == "all" else (target,)):
+        try:
+            got, r = restart_target(t, deps)
+        except Exception as e:  # one broken target in `all` must not stop the rest
+            got, r = {u: "failed" for _, u in TARGETS[t]}, None
+            log(deps, f"target {t} raised {type(e).__name__}")
+        units.update(got)
+        if t == "music":
+            resumed = r
+        if any(s != "active" for s in got.values()):
+            failed.append(t)
+    result = {"ok": not failed, "target": target, "units": units,
+              "message": message_for(target, failed, resumed if target == "music" else None)}
+    if resumed is not None:
+        result["resumed"] = resumed
+    return emit(out, deps, result, EXIT_FAILED if failed else EXIT_OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

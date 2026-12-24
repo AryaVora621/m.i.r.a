@@ -9,6 +9,8 @@
   "attention.queue": {"enabled": false, "config": {}},
   "intent.attention": {"enabled": false, "config": {}},
   "intent.camera": {"enabled": false, "config": {"priority": 200}},
+  "intent.system": {"enabled": true, "config": {"priority": 110, "helper": "/usr/local/sbin/mira-restart", "confirm_s": 25.0,
+    "replies": {"music": "Restarting the music.", "airplay": "Restarting AirPlay.", "wall": "Restarting the wall.", "agentos": "Restarting Agent OS.", "hermes": "Restarting Hermes.", "voice": "Restarting myself. Back in a moment.", "all": "Restarting everything. Back in a minute.", "server": "Rebooting. Back in a few minutes.", "confirm": "Reboot the whole server? Say yes to confirm.", "declined": "Okay, not rebooting.", "failed": "I could not restart that."}}},
   "intent.timers": {"enabled": false, "config": {"enabled": false, "priority": 120}},
   "usefulness.runtime": {"enabled": false, "config": {"config_file": ""}},
   "loop.turns": {"enabled": true, "config": {"wait_speech": 4.0, "max_s": 10.0, "followup_s": 8.0, "followup_wait_s": 1.0,

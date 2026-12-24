@@ -458,6 +458,21 @@ class Listener:
             return False
         return norm in words
 
+    def _intents_cancelled(self):
+        """A cancel word never reaches the intents, so one waiting on a spoken yes (intent.system's reboot question)
+        would stay armed and take a later yes; every intent with an on_cancel hook is told, the first reply is said."""
+        said = None
+        for p in self.intents:
+            hook = getattr(p, "on_cancel", None)
+            if hook is None:
+                continue
+            try:
+                r = hook()  # called even after a reply is chosen: every armed intent must drop its arm
+                said = said or r
+            except Exception as e:
+                log(f"{getattr(p, 'log_name', 'intent')} cancel failed: {type(e).__name__}")
+        return said
+
     def _barge_trim(self, text):
         """After a cut-off the clip can hold her own last words ahead of the name; the name is looked for in the first
         few words so a real request is not thrown away with them."""
@@ -513,7 +528,7 @@ class Listener:
             if self.core.service("usefulness", None) is not None:
                 self._lc.cancel_generation()
                 self.followup_until = 0.0
-            reply = self._lc.cancel_reply
+            reply = self._intents_cancelled() or self._lc.cancel_reply
             try:
                 if reply:
                     self._reply = reply

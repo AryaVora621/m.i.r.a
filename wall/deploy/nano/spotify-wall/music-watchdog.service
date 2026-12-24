@@ -1,0 +1,29 @@
+# Restarts the Spotify wall player when spotify_nowplaying.py reports player.stalled (buffering at speed 0 for 20 s).
+# Install: /opt/spotify-wall/music_watchdog.py (root-owned) and this file in /etc/systemd/system/; see ../README.md.
+[Unit]
+Description=Restart the Spotify wall player when it is stuck buffering
+After=spotify-nowplaying.service
+Wants=spotify-nowplaying.service
+
+[Service]
+Type=simple
+# Root because it runs /usr/local/sbin/mira-restart, which asks PID 1 over its AF_UNIX socket to restart system units
+# and reads 127.0.0.1:4534. So: no PrivateNetwork, no empty CapabilityBoundingSet, AF_UNIX stays allowed.
+ExecStart=/usr/bin/python3 -I /opt/spotify-wall/music_watchdog.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

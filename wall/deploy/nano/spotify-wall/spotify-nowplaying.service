@@ -1,0 +1,31 @@
+[Unit]
+Description=Spotify wall now-playing and Mira compatibility API
+After=network.target
+Wants=soloist.service
+
+[Service]
+Type=simple
+User=spotify
+Group=spotify
+ExecStart=/usr/bin/python3 -I /opt/spotify-wall/spotify_nowplaying.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryMax=128M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
