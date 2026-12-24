@@ -191,7 +191,7 @@ sudo install -o root -g root -m 0644 wall/deploy/nano/spotify-wall/spotify_nowpl
 sudo systemctl restart spotify-nowplaying && curl -s 127.0.0.1:4534/status   # player.stalled is false
 sudo install -o root -g root -m 0644 wall/deploy/nano/spotify-wall/music-watchdog.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now music-watchdog && journalctl -u music-watchdog -n 5
-mira deploy nano   # ships listener_plugins/intent_system.py and the cancel hook in mira_listen.py
+mira deploy nano --stage && mira deploy nano --activate <release printed by --stage>   # from the Mac: python3 -B -m mirakit.cli deploy nano ...
 mira status        # (as mira on nano) intent.system must be listed active: the live mira.json has no entry, so it is on by its default
 cp wall/MIRA_WALL_IDENTITY.md ~mira/mira-listen/   # the persona.file path
 sudo install -o root -g root -m 0644 agentic-os/pi/wall-mcp/server.py /opt/wall-mcp/server.py   # then a new Hermes session (or gateway restart) loads restart_service
